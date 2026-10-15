@@ -98,7 +98,9 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 <!-- setup wizard -->
 <section id="vSetup" class="hidden">
   <div class="card">
-    <h2>Set up your server</h2>
+    <h2 id="sTitle">Set up your server</h2>
+    <p id="sBusy" class="hidden"><b>Setup is running</b> (started by the installer or from this page). Nothing to fill in -
+      the page switches to your server when it's done. Progress is below.</p>
     <p class="muted">Your game zip must be mounted in the container (see the README). Setup unpacks it, registers the
       server with the rVclient backend, downloads the server kit through the backend and writes the configs.</p>
     <form id="fSetup">
@@ -312,6 +314,9 @@ async function pollSetup() {
     const s = await api('/api/setup');
     if (s.log.length) { const pre = $('sLog'); pre.textContent = s.log.join('\n'); pre.scrollTop = pre.scrollHeight; }
     $('sGo').disabled = s.running;
+    // A setup already running (e.g. from the installer's answers): show its progress, not an empty form to fill in.
+    $('fSetup').classList.toggle('hidden', s.running); $('sBusy').classList.toggle('hidden', !s.running);
+    $('sTitle').textContent = s.running ? 'Setting up your server' : 'Set up your server';
     if (s.error) msg('mSetup', s.error);
     if (s.configured && !s.running) { stop(); dashView(); }
   } catch {}
