@@ -124,6 +124,8 @@ function machineInfo() {
 
 // A stable per-installation id, hashed the way the Windows setup hashes its machine id.
 function hostId() {
+    // The host machine's id hash from install.sh (matches the launcher on the same machine: "on this PC").
+    if (/^[0-9a-f]{64}$/.test(process.env.RV_HOST_ID || '')) return process.env.RV_HOST_ID;
     let s = readState();
     if (!s.machineId) s = updateState({ machineId: randomUUID() });
     return createHash('sha256').update(`rv-host:${s.machineId.toLowerCase()}`).digest('hex');

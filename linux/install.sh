@@ -334,6 +334,11 @@ fi
 # ---------------------------------------------------------------- start
 bold "11. Starting the server"
 [ "$USE_KSM" = 1 ] && ENV_ARGS+=(RV_KSM=on)
+# "This PC" for the owner's launcher on this machine (it then joins its own private server at 127.0.0.1, as on
+# Windows): a hash of this machine's id - the same hash the launcher makes. The id itself never leaves the machine.
+MID="$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || true)"
+MID="$(printf '%s' "$MID" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+[ -n "$MID" ] && ENV_ARGS+=(RV_HOST_ID="$(printf 'rv-host:%s' "$MID" | sha256sum | cut -c1-64)")
 [ "$USE_WEB" = 0 ] && ENV_ARGS+=(RV_WEBUI=off)
 [ "$WEB_PORT" != 8080 ] && ENV_ARGS+=(RV_WEBUI_PORT="$WEB_PORT")
 
