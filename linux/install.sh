@@ -362,7 +362,9 @@ if [ "$ENGINE" = podman ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/s
         echo "Network=host"
         echo "Volume=$GAME_MOUNT"
         echo "Volume=$DATA:/data:Z"
-        echo "Pull=newer"   # a newer image is taken at a start; the container restarts for it when its servers are empty
+        # a newer image is taken at a start; the container restarts for it when its servers are empty.
+        # An image built on this machine (localhost/...) has no registry to ask.
+        case "$IMAGE" in localhost/*) echo "Pull=never" ;; *) echo "Pull=newer" ;; esac
         # SYS_RESOURCE: KSM, and starting game servers at low CPU priority; NET_ADMIN SYS_ADMIN: the server pairs
         # of server kits before 2026.10.10.1 (network namespaces and nftables)
         CAPS="SYS_RESOURCE"; [ "$IS_ROOT" = 1 ] && CAPS="SYS_RESOURCE NET_ADMIN SYS_ADMIN"
