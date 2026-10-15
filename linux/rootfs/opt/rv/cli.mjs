@@ -22,7 +22,8 @@ export const HELP = `Rumbleverse server - terminal admin
   rv logs <supervisor|setup|mode|mode-spare> [lines]
   rv leave                             remove this server from the rVclient server list (before deleting it)
   rv setup                             first-time setup on the terminal
-  rv reset-password                    new random web UI password
+  rv owner-password                    the admin panel owner's one-time password (once; refused afterwards)
+  rv reset-owner                       remove the owner's panel login, issue a new one-time password
   rv swap status | restart <mode>      Zero Wait: each mode's server and its warm spare (port + 100)
   rv swap on|off <mode>                Zero Wait on or off for a mode (no waiting between matches)
 

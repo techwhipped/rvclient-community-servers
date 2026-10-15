@@ -1,91 +1,282 @@
-// Admin login for the web UI.
+// Box admin panel accounts: a username and password per person, roles, and an audit log.
 //
-// A random password is created on first start and printed to the container log. The first login
-// with it must set a new one. Passwords are stored only as scrypt hashes in /data/state/webui.json.
+// The first account is the box OWNER. Nobody gets a password in a log any more: the owner runs
+//     rv owner-password            (Linux: podman/docker exec rvserver rv owner-password)
+// on the box itself. It prints a one-time password for the user name "owner" - once: while it is
+// unused (24 hours) or once an owner exists, the command refuses. The first login with it must choose
+// the owner's own user name and password. Lost access? `rv reset-owner` (box access needed) removes
+// the owner account and issues a new one-time password; the audit log keeps that it happened.
+//
+// Passwords are stored only as scrypt hashes, in /data/state/webui.json. The audit log is
+// /data/state/webui-audit.log (one JSON line per action or login).
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
-import { AUTH_FILE, readJson, writeJson, ensureDirs } from '../lib.mjs';
+import { existsSync, appendFileSync, readFileSync, statSync, writeFileSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { AUTH_FILE, STATE_DIR, readJson, writeJson, ensureDirs } from '../lib.mjs';
 
+export const AUDIT_FILE = join(STATE_DIR, 'webui-audit.log');
 const SESSION_HOURS = 12;
-const sessions = new Map();     // token -> { expires }
-const attempts = new Map();     // ip -> [timestamps]
+const OTP_HOURS = 24;
+const MIN_PASSWORD = 10;
+
+// Every permission a role can have. "team" (members, roles) is the owner's alone.
+export const PERMISSIONS = [
+    { id: 'view', label: 'See the server', desc: 'Dashboard, modes, players, memory and the server kit version.' },
+    { id: 'logs', label: 'Read logs', desc: 'The supervisor, setup and game server logs.' },
+    { id: 'servers.restart', label: 'Start, stop and restart servers', desc: 'One mode, all modes, or the supervisor (players on it are disconnected).' },
+    { id: 'servers.mode', label: 'Switch modes and Zero Wait on / off', desc: 'Which modes run, and Zero Wait (a second server ready for the next match).' },
+    { id: 'servers.settings', label: 'Change mode settings', desc: 'Bots, countdowns and the other per-mode settings.' },
+    { id: 'updates', label: 'Install or roll back server kits', desc: 'Update the server kit now, or go back to the previous one.' },
+    { id: 'setup', label: 'Run the server setup', desc: 'Register the box with rVclient (only while it is not set up yet).' },
+    { id: 'audit', label: 'See the audit log', desc: 'Who did what, and every login.' },
+];
+const PERM_IDS = new Set(PERMISSIONS.map(p => p.id));
+export const BUILTIN_ROLES = {
+    owner: { name: 'Owner', perms: [...PERM_IDS, 'team'] },
+    admin: { name: 'Admin', perms: [...PERM_IDS] },
+    moderator: { name: 'Moderator', perms: ['view', 'logs', 'servers.restart'] },
+};
+
+// ---- storage -------------------------------------------------------------------------------
+// { version: 2, users: { <lower name>: { name, salt, hash, role, mustChange, createdAt, createdBy, pwAt } },
+//   roles: { <id>: { name, perms } }, otp: { salt, hash, issuedAt, expires } | null }
+function load() {
+    const a = readJson(AUTH_FILE, null);
+    if (a && a.version === 2) return a;
+    // MCha's single-password page (or nothing yet): that password no longer opens the panel.
+    return { version: 2, users: {}, roles: {}, otp: null, upgradedFrom: a?.hash ? 'single-password' : '' };
+}
+const save = a => { ensureDirs(); writeJson(AUTH_FILE, a); };
 
 function hash(password, salt = randomBytes(16).toString('hex')) {
     return { salt, hash: scryptSync(password, salt, 64).toString('hex') };
 }
-
-// Easy to type from a log: no 0/O/1/l/I.
-function randomPassword(len = 16) {
-    const chars = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    const b = randomBytes(len);
-    return [...b].map(x => chars[x % chars.length]).join('');
-}
-
-function banner(password, why) {
-    const lines = [
-        '',
-        '================================================================',
-        `  Rumbleverse server admin password (${why}):`,
-        '',
-        `      ${password}`,
-        '',
-        '  Open the web UI (port 8080 by default) and log in with it.',
-        '  You will be asked to choose your own password right away.',
-        '================================================================',
-        '',
-    ];
-    console.log(lines.join('\n'));
-}
-
-export function ensureAuth() {
-    ensureDirs();
-    if (existsSync(AUTH_FILE) && readJson(AUTH_FILE)?.hash) return;
-    resetPassword('first start');
-}
-
-export function resetPassword(why = 'reset') {
-    const password = randomPassword();
-    writeJson(AUTH_FILE, { ...hash(password), mustChange: true, createdAt: new Date().toISOString() });
-    sessions.clear();
-    banner(password, why);
-    return password;
-}
-
-export function checkPassword(password) {
-    const a = readJson(AUTH_FILE);
-    if (!a?.hash || typeof password !== 'string') return false;
-    const got = scryptSync(password, a.salt, 64);
-    const want = Buffer.from(a.hash, 'hex');
+function matches(rec, password) {
+    if (!rec?.hash || typeof password !== 'string') return false;
+    const got = scryptSync(password, rec.salt, 64), want = Buffer.from(rec.hash, 'hex');
     return got.length === want.length && timingSafeEqual(got, want);
 }
+// Easy to type: no 0/O/1/l/I.
+function randomPassword(len = 16) {
+    const chars = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    return [...randomBytes(len)].map(x => chars[x % chars.length]).join('');
+}
+const key = name => String(name || '').trim().toLowerCase();
+const validName = n => /^[A-Za-z0-9._-]{3,32}$/.test(n);
 
-export function setPassword(password) {
-    writeJson(AUTH_FILE, { ...hash(password), mustChange: false, changedAt: new Date().toISOString() });
+export function roleInfo(a, role) {
+    if (Object.hasOwn(BUILTIN_ROLES, role)) return BUILTIN_ROLES[role];
+    const c = a.roles?.[role];
+    return c ? { name: c.name, perms: (c.perms || []).filter(p => PERM_IDS.has(p)) } : null;
+}
+export const hasOwner = (a = load()) => Object.values(a.users).some(u => u.role === 'owner');
+
+// ---- audit -----------------------------------------------------------------------------------
+export function audit(entry) {
+    try { ensureDirs(); appendFileSync(AUDIT_FILE, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', { mode: 0o600 }); } catch { /* full disk */ }
+}
+export function auditTail(max = 2000) {
+    try {
+        const st = statSync(AUDIT_FILE);
+        // Keep the file small: past 5 MB, only the newest 2000 lines stay.
+        if (st.size > 5 * 1024 * 1024) {
+            const keep = readFileSync(AUDIT_FILE, 'utf8').trim().split('\n').slice(-2000).join('\n') + '\n';
+            writeFileSync(AUDIT_FILE + '.tmp', keep, { mode: 0o600 }); renameSync(AUDIT_FILE + '.tmp', AUDIT_FILE);
+        }
+        return readFileSync(AUDIT_FILE, 'utf8').trim().split('\n').slice(-max).reverse()
+            .map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    } catch { return []; }
 }
 
-export const mustChange = () => !!readJson(AUTH_FILE)?.mustChange;
+// ---- one-time owner password (rv owner-password / rv reset-owner) -------------------------------
+export function issueOwnerPassword(by = 'rv owner-password') {
+    const a = load();
+    if (hasOwner(a)) {
+        const o = Object.values(a.users).find(u => u.role === 'owner');
+        return { error: `This server already has an owner (${o.name}). Lost the login? Run: rv reset-owner` };
+    }
+    if (a.otp && Date.parse(a.otp.expires) > Date.now())
+        return { error: `A one-time password was already issued at ${a.otp.issuedAt} (valid until ${a.otp.expires}). It can't be shown again. Lost it? Run: rv reset-owner` };
+    const password = randomPassword();
+    const now = new Date();
+    a.otp = { ...hash(password), issuedAt: now.toISOString(), expires: new Date(now.getTime() + OTP_HOURS * 3600e3).toISOString() };
+    save(a);
+    audit({ user: '(box)', action: 'issue owner one-time password', detail: by });
+    return { user: 'owner', password, expires: a.otp.expires };
+}
+export function resetOwner() {
+    const a = load();
+    const owners = Object.values(a.users).filter(u => u.role === 'owner').map(u => u.name);
+    for (const [k, u] of Object.entries(a.users)) if (u.role === 'owner') delete a.users[k];
+    a.otp = null;
+    save(a);
+    audit({ user: '(box)', action: 'reset owner', detail: owners.length ? `removed ${owners.join(', ')}` : 'no owner yet' });
+    return issueOwnerPassword('rv reset-owner');
+}
 
-// 10 failed tries per address per 10 minutes.
-export function rateLimited(ip) {
-    const now = Date.now();
-    const list = (attempts.get(ip) || []).filter(t => now - t < 10 * 60 * 1000);
-    attempts.set(ip, list);
+// ---- login + sessions -------------------------------------------------------------------------
+const sessions = new Map();   // token -> { user (key), expires, created, ownerSetup }
+const attempts = new Map();   // 'ip:<ip>' / 'user:<name>' -> [timestamps]
+function limited(k) {
+    const now = Date.now(), list = (attempts.get(k) || []).filter(t => now - t < 10 * 60 * 1000);
+    attempts.set(k, list);
     return list.length >= 10;
 }
-export function noteFailure(ip) { attempts.set(ip, [...(attempts.get(ip) || []), Date.now()]); }
+const fail = k => attempts.set(k, [...(attempts.get(k) || []), Date.now()]);
+export const rateLimited = (ip, name) => limited('ip:' + ip) || (!!name && limited('user:' + key(name)));
 
-export function createSession() {
+// -> { token, mustChange, ownerSetup } | { error }
+export function login(name, password, ip) {
+    const a = load(), k = key(name);
+    if (rateLimited(ip, name)) return { error: 'Too many tries - wait 10 minutes.', status: 429 };
+    const bad = why => { fail('ip:' + ip); fail('user:' + k); audit({ user: k || '?', action: 'login failed', detail: why, ip }); return { error: 'Wrong user name or password.' }; };
+    // No owner yet: "owner" + the one-time password from rv owner-password.
+    if (!hasOwner(a) && k === 'owner') {
+        if (!a.otp || Date.parse(a.otp.expires) < Date.now()) return bad('no valid one-time password');
+        if (!matches(a.otp, password)) return bad('wrong one-time password');
+        const token = randomBytes(32).toString('hex');
+        sessions.set(token, { user: 'owner', ownerSetup: true, expires: Date.now() + 3600e3, created: Date.now() });
+        audit({ user: 'owner', action: 'login with one-time password', ip });
+        return { token, ownerSetup: true, mustChange: true };
+    }
+    const u = a.users[k];
+    if (!u || !matches(u, password)) return bad(u ? 'wrong password' : 'unknown user');
     const token = randomBytes(32).toString('hex');
-    sessions.set(token, { expires: Date.now() + SESSION_HOURS * 3600 * 1000, created: Date.now() });
-    return token;
+    sessions.set(token, { user: k, expires: Date.now() + SESSION_HOURS * 3600e3, created: Date.now() });
+    audit({ user: u.name, action: 'login', ip });
+    return { token, mustChange: !!u.mustChange };
 }
-export function validSession(token) {
+// The signed-in person for a session token: { key, name, role, perms, mustChange, ownerSetup } | null.
+export function sessionUser(token) {
     const s = token && sessions.get(token);
-    if (!s) return false;
-    if (s.expires < Date.now()) { sessions.delete(token); return false; }
-    // A password reset from another process (rv reset-password) ends older sessions too.
-    try { if (statSync(AUTH_FILE).mtimeMs > s.created + 1000) { sessions.delete(token); return false; } } catch { return false; }
-    return true;
+    if (!s) return null;
+    if (s.expires < Date.now()) { sessions.delete(token); return null; }
+    const a = load();
+    if (s.ownerSetup) {
+        if (hasOwner(a) || !a.otp) { sessions.delete(token); return null; }   // used up / reset meanwhile
+        return { key: 'owner', name: 'owner', role: 'owner', perms: [], mustChange: true, ownerSetup: true };
+    }
+    const u = a.users[s.user];
+    // Removed, or the password was changed / reset after this login: signed out.
+    if (!u || (u.pwAt && Date.parse(u.pwAt) > s.created + 1000)) { sessions.delete(token); return null; }
+    s.expires = Math.max(s.expires, Date.now() + SESSION_HOURS * 3600e3 / 2);   // active people stay in
+    return { key: s.user, name: u.name, role: u.role, perms: roleInfo(a, u.role)?.perms || [], roleName: roleInfo(a, u.role)?.name || u.role,
+        mustChange: !!u.mustChange };
 }
-export function endSession(token) { sessions.delete(token); }
-export function endAllSessions() { sessions.clear(); }
+export const endSession = token => sessions.delete(token);
+// The session that changed its own password stays signed in (the password-change check would end it).
+export function renewSession(token) { const s = sessions.get(token); if (s) s.created = Date.now() + 1000; }
+export function endSessionsOf(k, except = '') { for (const [t, s] of sessions) if (s.user === k && t !== except) sessions.delete(t); }
+
+// The owner chooses their own user name and password (first login with the one-time password).
+export function createOwner(token, name, password, ip) {
+    const s = sessions.get(token);
+    if (!s?.ownerSetup) return { error: 'Not allowed.' };
+    if (!validName(name)) return { error: 'User name: 3-32 letters, digits, dot, dash or underscore.' };
+    if (typeof password !== 'string' || password.length < MIN_PASSWORD) return { error: `Use at least ${MIN_PASSWORD} characters.` };
+    const a = load();
+    if (hasOwner(a)) return { error: 'This server already has an owner.' };
+    const now = new Date().toISOString();
+    a.users[key(name)] = { name, ...hash(password), role: 'owner', mustChange: false, createdAt: now, createdBy: 'one-time password', pwAt: now };
+    a.otp = null;   // used up
+    save(a);
+    sessions.delete(token);
+    audit({ user: name, action: 'owner account created', ip });
+    return login(name, password, ip);
+}
+export function changePassword(k, current, next, ip) {
+    const a = load(), u = a.users[k];
+    if (!u || !matches(u, current)) return { error: 'The current password is wrong.' };
+    if (typeof next !== 'string' || next.length < MIN_PASSWORD) return { error: `Use at least ${MIN_PASSWORD} characters.` };
+    if (next === current) return { error: 'Choose a password different from the current one.' };
+    Object.assign(u, hash(next), { mustChange: false, pwAt: new Date().toISOString() });
+    save(a);
+    audit({ user: u.name, action: 'changed own password', ip });
+    return { ok: true };
+}
+
+// ---- team (owner) -------------------------------------------------------------------------------
+export function teamView() {
+    const a = load();
+    const count = id => Object.values(a.users).filter(u => u.role === id).length;
+    return {
+        permissions: PERMISSIONS,
+        members: Object.values(a.users).map(u => ({ name: u.name, role: u.role, roleName: roleInfo(a, u.role)?.name || u.role,
+            mustChange: !!u.mustChange, createdAt: u.createdAt, createdBy: u.createdBy || '' })).sort((x, y) => x.name.localeCompare(y.name)),
+        roles: [...Object.entries(BUILTIN_ROLES).map(([id, r]) => ({ id, name: r.name, perms: r.perms.filter(p => p !== 'team'), builtin: true, members: count(id) })),
+            ...Object.entries(a.roles).map(([id, r]) => ({ id, name: r.name, perms: (r.perms || []).filter(p => PERM_IDS.has(p)), builtin: false, members: count(id) }))],
+    };
+}
+// A new member, or a password reset: they get a starting password and must change it at first login.
+export function addMember(by, name, role, ip) {
+    const a = load();
+    if (!validName(name)) return { error: 'User name: 3-32 letters, digits, dot, dash or underscore.' };
+    if (key(name) === 'owner' && !hasOwner(a)) return { error: '"owner" is reserved.' };
+    if (a.users[key(name)]) return { error: 'That user name is taken.' };
+    if (role === 'owner' || !roleInfo(a, role)) return { error: 'Pick a role (there is only one owner).' };
+    const password = randomPassword(14), now = new Date().toISOString();
+    a.users[key(name)] = { name, ...hash(password), role, mustChange: true, createdAt: now, createdBy: by, pwAt: now };
+    save(a);
+    audit({ user: by, action: 'add member', target: name, detail: roleInfo(a, role).name, ip });
+    return { name, password };
+}
+export function resetMember(by, name, ip) {
+    const a = load(), u = a.users[key(name)];
+    if (!u) return { error: 'Unknown member.' };
+    if (u.role === 'owner') return { error: 'The owner changes their own password (My account), or uses rv reset-owner on the box.' };
+    const password = randomPassword(14);
+    Object.assign(u, hash(password), { mustChange: true, pwAt: new Date().toISOString() });
+    save(a);
+    endSessionsOf(key(name));
+    audit({ user: by, action: 'reset member password', target: u.name, ip });
+    return { name: u.name, password };
+}
+export function setMemberRole(by, name, role, ip) {
+    const a = load(), u = a.users[key(name)];
+    if (!u) return { error: 'Unknown member.' };
+    if (u.role === 'owner' || role === 'owner') return { error: 'There is only one owner.' };
+    if (!roleInfo(a, role)) return { error: 'Unknown role.' };
+    u.role = role;
+    save(a);
+    audit({ user: by, action: 'change role', target: u.name, detail: roleInfo(a, role).name, ip });
+    return { ok: true };
+}
+export function removeMember(by, name, ip) {
+    const a = load(), u = a.users[key(name)];
+    if (!u) return { error: 'Unknown member.' };
+    if (u.role === 'owner') return { error: 'The owner can\'t be removed here (rv reset-owner on the box).' };
+    delete a.users[key(name)];
+    save(a);
+    endSessionsOf(key(name));
+    audit({ user: by, action: 'remove member', target: u.name, ip });
+    return { ok: true };
+}
+export function saveRole(by, { id, name, perms }, ip) {
+    const a = load();
+    name = String(name || '').trim().slice(0, 40);
+    if (!name) return { error: 'Give the role a name.' };
+    if (Object.hasOwn(BUILTIN_ROLES, id)) return { error: 'Built-in roles can\'t be changed - make a custom role.' };
+    const clash = [...Object.values(BUILTIN_ROLES), ...Object.entries(a.roles).filter(([k]) => k !== id).map(([, r]) => r)]
+        .some(r => r.name.toLowerCase() === name.toLowerCase());
+    if (clash) return { error: 'A role with that name already exists.' };
+    if (id && !a.roles[id]) return { error: 'Unknown role.' };
+    const isNew = !id;
+    if (isNew) id = 'r-' + randomBytes(4).toString('hex');
+    a.roles[id] = { name, perms: [...new Set((perms || []).map(String))].filter(p => PERM_IDS.has(p)) };
+    save(a);
+    audit({ user: by, action: isNew ? 'create role' : 'edit role', target: name, detail: a.roles[id].perms.join(', ') || 'no permissions', ip });
+    return { id };
+}
+export function deleteRole(by, id, ip) {
+    const a = load();
+    if (!a.roles[id]) return { error: Object.hasOwn(BUILTIN_ROLES, id) ? 'Built-in roles can\'t be deleted.' : 'Unknown role.' };
+    const using = Object.values(a.users).filter(u => u.role === id).map(u => u.name);
+    if (using.length) return { error: `Still assigned to ${using.join(', ')} - give them another role first.` };
+    const name = a.roles[id].name;
+    delete a.roles[id];
+    save(a);
+    audit({ user: by, action: 'delete role', target: name, ip });
+    return { ok: true };
+}
+export const upgradedFromSinglePassword = () => load().upgradedFrom === 'single-password' && !hasOwner();
+export const authFileExists = () => existsSync(AUTH_FILE);

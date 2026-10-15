@@ -317,16 +317,20 @@ USE_WEB=1; yesno "Turn on the web admin page?" "y" "$(onoff "${RV_WEBUI:-}")" ||
 echo
 
 # ---------------------------------------------------------------- firewall
+# The admin panel listens on this machine only (reach it through a Cloudflare Tunnel or an SSH tunnel), so its
+# port is not opened - only the HTTPS port with RV_WEBUI_PUBLIC=1.
+WEB_PUBLIC=0; [[ "${RV_WEBUI_PUBLIC:-}" =~ ^(1|yes|true|on)$ ]] && [ "$USE_WEB" = 1 ] && WEB_PUBLIC=1
+HTTPS_PORT="${RV_WEBUI_HTTPS_PORT:-8443}"
 OPEN_PORTS=""
-[ "$USE_WEB" = 1 ] && OPEN_PORTS="$WEB_PORT/tcp"
+[ "$WEB_PUBLIC" = 1 ] && OPEN_PORTS="$HTTPS_PORT/tcp"
 if [ "$IS_ROOT" = 1 ]; then
     if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
         firewall-cmd -q --permanent --add-port=7777-7781/udp; firewall-cmd -q --permanent --add-port=7877-7881/udp
-        [ "$USE_WEB" = 1 ] && firewall-cmd -q --permanent --add-port="$WEB_PORT/tcp"
+        [ "$WEB_PUBLIC" = 1 ] && firewall-cmd -q --permanent --add-port="$HTTPS_PORT/tcp"
         firewall-cmd -q --reload; info "Firewall (firewalld): opened UDP 7777-7781, 7877-7881 (Zero Wait)${OPEN_PORTS:+ and $OPEN_PORTS}."
     elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
         ufw allow 7777:7781/udp >/dev/null; ufw allow 7877:7881/udp >/dev/null
-        [ "$USE_WEB" = 1 ] && ufw allow "$WEB_PORT/tcp" >/dev/null
+        [ "$WEB_PUBLIC" = 1 ] && ufw allow "$HTTPS_PORT/tcp" >/dev/null
         info "Firewall (ufw): opened UDP 7777-7781, 7877-7881 (Zero Wait)${OPEN_PORTS:+ and $OPEN_PORTS}."
     fi
 fi
@@ -340,6 +344,8 @@ MID="$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/nu
 MID="$(printf '%s' "$MID" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 [ -n "$MID" ] && ENV_ARGS+=(RV_HOST_ID="$(printf 'rv-host:%s' "$MID" | sha256sum | cut -c1-64)")
 [ "$USE_WEB" = 0 ] && ENV_ARGS+=(RV_WEBUI=off)
+[ "$WEB_PUBLIC" = 1 ] && ENV_ARGS+=(RV_WEBUI_PUBLIC=1)
+[ "$WEB_PUBLIC" = 1 ] && [ "$HTTPS_PORT" != 8443 ] && ENV_ARGS+=(RV_WEBUI_HTTPS_PORT="$HTTPS_PORT")
 [ "$WEB_PORT" != 8080 ] && ENV_ARGS+=(RV_WEBUI_PORT="$WEB_PORT")
 
 info "Downloading the server image (about 800 MB)..."
@@ -441,13 +447,13 @@ else
 fi
 
 # ---------------------------------------------------------------- result
-PASS=""
+# The owner's one-time password for the admin panel (rv owner-password): issued once - a second run refuses.
+PASS=""; PASS_NOTE=""
 if [ "$USE_WEB" = 1 ]; then
-    for _ in $(seq 60); do
-        PASS="$($ENGINE logs "$NAME" 2>&1 | awk '/admin password/ {getline; getline; gsub(/ /, ""); print; exit}' || true)"
-        [ -n "$PASS" ] && break
-        sleep 1
-    done
+    for _ in $(seq 60); do $ENGINE exec "$NAME" true >/dev/null 2>&1 && break; sleep 1; done
+    OUT="$($ENGINE exec "$NAME" rv owner-password 2>&1 || true)"
+    PASS="$(printf '%s\n' "$OUT" | sed -n 's/^ *One-time password: *//p' | head -1)"
+    [ -n "$PASS" ] || PASS_NOTE="$(printf '%s\n' "$OUT" | sed -n 's/^Error: //p' | head -1)"
 fi
 HOSTIP="${PUBLIC_IP:-$(curl -4fsS --max-time 10 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')}"
 
@@ -460,10 +466,16 @@ if [ "$ALREADY" = 0 ]; then
     echo
 fi
 if [ "$USE_WEB" = 1 ]; then
-    info "Web admin page:   http://$HOSTIP:$WEB_PORT"
-    if [ -n "$PASS" ]; then info "Admin password:   $PASS   (you choose your own at the first login)"
-    else info "Admin password:   see '$ENGINE logs $NAME' (only shown on the first start)"; fi
-    warn "The page uses plain HTTP. Only open port $WEB_PORT to addresses you trust."
+    info "Admin panel:      http://127.0.0.1:$WEB_PORT on this machine"
+    info "                  from another computer: ssh -L $WEB_PORT:localhost:$WEB_PORT $(id -un)@$HOSTIP, then http://localhost:$WEB_PORT"
+    info "                  or put it on your own domain with a Cloudflare Tunnel (README: Securing the admin panel)"
+    [ "$WEB_PUBLIC" = 1 ] && info "                  and https://$HOSTIP:$HTTPS_PORT (self-signed certificate - the fingerprint is in the log)"
+    if [ -n "$PASS" ]; then
+        info "First login:      user name  owner"
+        info "                  password   $PASS   (works once, for 24 hours; you then choose your own name and password)"
+        warn "Write it down now - it is not shown again. Lost it? $ENGINE exec $NAME rv reset-owner"
+    elif [ -n "$PASS_NOTE" ]; then info "Admin login:      $PASS_NOTE"
+    else info "Admin login:      run  $ENGINE exec $NAME rv owner-password  once the server is up"; fi
 fi
 info "Progress / log:   $ENGINE logs -f $NAME"
 info "Terminal menu:    $ENGINE exec -it $NAME rv menu"

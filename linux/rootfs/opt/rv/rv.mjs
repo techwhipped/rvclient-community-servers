@@ -5,7 +5,8 @@
 //                       variables, the web UI's setup wizard, or `rv setup`
 //   rv menu | status | mode | start | stop | restart | set | ...   see cli.mjs (rv help)
 //   rv setup            first-time setup on the terminal
-//   rv reset-password   print a new random web UI password (must be changed at next login)
+//   rv owner-password   the admin panel owner's one-time password (works once; refused once issued)
+//   rv reset-owner      remove the owner's panel login and issue a new one-time password (box access only)
 import net from 'node:net';
 import { rmSync, chmodSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
@@ -104,11 +105,12 @@ async function run() {
     startControlSocket(manager, setupJob);
     startKitAutoUpdate(log);
     if (webUiEnabled) {
-        const { ensureAuth } = await import('./webui/auth.mjs');
         const { startWebUi } = await import('./webui/server.mjs');
-        ensureAuth();
-        startWebUi({ manager, setupJob, startSetup, log,
-            port: Number(process.env.RV_WEBUI_PORT || 8080), host: process.env.RV_WEBUI_BIND || '0.0.0.0' });
+        const { hasOwner, upgradedFromSinglePassword } = await import('./webui/auth.mjs');
+        startWebUi({ manager, setupJob, startSetup, log, port: Number(process.env.RV_WEBUI_PORT || 8080) });
+        if (!hasOwner()) log(upgradedFromSinglePassword()
+            ? '[rv] admin panel: the old single password no longer works - the owner gets a one-time password with: rv owner-password'
+            : '[rv] admin panel: no owner yet - get the one-time password with: rv owner-password');
     } else {
         log('[rv] web UI disabled (RV_WEBUI=off) - manage the server with: podman exec -it <container> rv menu');
     }
@@ -173,11 +175,12 @@ try {
         if (kitHasWarmSpare()) await (await import('./warmspare.mjs')).spareCli(process.argv.slice(3));
         else (await import('./pairs.mjs')).pairsCli(process.argv.slice(3));
     }
-    else if (cmd === 'reset-password') {
+    else if (cmd === 'owner-password' || cmd === 'reset-owner' || cmd === 'reset-password') {
         ensureDirs();
-        const { resetPassword } = await import('./webui/auth.mjs');
-        resetPassword('reset');
-        console.log('Log in with the new password (no restart needed).');
+        const auth = await import('./webui/auth.mjs');
+        const r = cmd === 'owner-password' ? auth.issueOwnerPassword() : auth.resetOwner();
+        if (r.error) throw new Error(r.error);
+        console.log(`\n  Admin panel - first login (works ONCE, until ${r.expires}):\n\n    User name: ${r.user}\n    One-time password: ${r.password}\n\n  You then choose your own user name and password. This is not shown again.\n`);
     }
     else if (cmd === 'help' || cmd === '--help') console.log(HELP);
     else await runCommand(process.argv.slice(2));

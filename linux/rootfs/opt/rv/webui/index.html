@@ -3,483 +3,1051 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rumbleverse Server</title>
+<title>Rumbleverse Server Admin</title>
+<!-- The rVclient admin panel's design (stylesheet + icons copied from it), for one server box. -->
 <style>
-:root {
-  --bg: #f4f5f7; --panel: #ffffff; --text: #1d2330; --muted: #667085; --line: #dfe3ea;
-  --accent: #5b3fd6; --accent-text: #ffffff; --ok: #1a7f37; --warn: #b26b00; --bad: #c0362c; --chip: #eef0f4;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #14161b; --panel: #1d2027; --text: #e6e8ee; --muted: #9aa3b2; --line: #2e333d;
-    --accent: #8b74ff; --accent-text: #0e0f13; --ok: #4cc06b; --warn: #e3a33b; --bad: #ef6b60; --chip: #272b34; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px;
-  background: var(--panel); border-bottom: 1px solid var(--line); }
-header h1 { margin: 0; font-size: 18px; }
-main { max-width: 1100px; margin: 0 auto; padding: 16px; }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-.card h2 { margin: 0 0 12px; font-size: 16px; }
-.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 16px; }
-.k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
-.v { font-weight: 600; word-break: break-all; }
-button { font: inherit; border: 1px solid var(--line); background: var(--chip); color: var(--text); border-radius: 7px;
-  padding: 6px 12px; cursor: pointer; }
-button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-button.danger { color: var(--bad); }
-button:disabled { opacity: .5; cursor: default; }
-input, select { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg);
-  color: var(--text); width: 100%; }
-label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-th { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
-.table-wrap { overflow-x: auto; }
-.chip { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--chip); font-size: 12px; font-weight: 600; }
-.up { color: var(--ok); } .booting { color: var(--warn); } .down { color: var(--bad); } .off { color: var(--muted); }
-pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 420px;
-  overflow: auto; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
-.narrow { max-width: 420px; margin: 40px auto; }
-.msg { margin: 10px 0 0; font-size: 14px; }
-.msg.err { color: var(--bad); } .msg.ok { color: var(--ok); }
-.hidden { display: none !important; }
-.switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.switch input { width: auto; }
-dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); width: min(520px, 92vw); }
-dialog::backdrop { background: rgba(0,0,0,.45); }
-.muted { color: var(--muted); font-size: 13px; }
-.modes-pick { display: flex; flex-wrap: wrap; gap: 10px 18px; }
-@media (max-width: 640px) { .hide-sm { display: none; } }
+  /* ==== design tokens ==================================================================== */
+  :root, :root[data-theme="dark"] {
+    --bg: #0b0a16; --surface: #121022; --surface2: #17152b; --surface3: #1f1c38;
+    --border: #252142; --border2: #332d58;
+    --text: #ecebf7; --text2: #aba7c9; --text3: #7d799e;
+    --accent: #7457f6; --accent-h: #8a71ff; --accent-soft: rgba(116, 87, 246, .15); --accent-t: #ab98ff;
+    --ok: #34c77b; --ok-soft: rgba(52, 199, 123, .13);
+    --warn: #eaaa3c; --warn-soft: rgba(234, 170, 60, .14);
+    --bad: #f0567a; --bad-soft: rgba(240, 86, 122, .13);
+    --info: #58a8f5; --info-soft: rgba(88, 168, 245, .13);
+    --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 30px rgba(0, 0, 0, .28);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
+    --scrim: rgba(5, 4, 14, .62);
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] {
+    --bg: #f4f4f9; --surface: #ffffff; --surface2: #f8f7fc; --surface3: #efedf8;
+    --border: #e3e1ee; --border2: #d3d0e4;
+    --text: #17152c; --text2: #57547a; --text3: #8784a4;
+    --accent: #6446f0; --accent-h: #5435e0; --accent-soft: rgba(100, 70, 240, .09); --accent-t: #5435e0;
+    --ok: #15924f; --ok-soft: #e2f5ea; --warn: #a86d10; --warn-soft: #fcf1dc;
+    --bad: #cf3456; --bad-soft: #fde7ec; --info: #2f7cd0; --info-soft: #e6f0fb;
+    --shadow: 0 1px 2px rgba(22, 18, 60, .06), 0 10px 30px rgba(22, 18, 60, .07);
+    --shadow-sm: 0 1px 2px rgba(22, 18, 60, .06);
+    --scrim: rgba(20, 18, 40, .38);
+    color-scheme: light;
+  }
+  :root {
+    --r-sm: 7px; --r: 10px; --r-lg: 14px;
+    --fs-xs: 11.5px; --fs-sm: 12.5px; --fs: 14px; --fs-md: 15px; --fs-lg: 18px; --fs-xl: 22px; --fs-2xl: 28px;
+    --sb-w: 244px; --sb-w-c: 72px; --top-h: 60px;
+  }
+
+  /* ==== base ============================================================================= */
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--text); font: var(--fs)/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  a { color: var(--accent-t); }
+  svg.i { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  :focus-visible { outline: 2px solid var(--accent-t); outline-offset: 2px; }
+  .muted { color: var(--text2); } .dim { color: var(--text3); } .small { font-size: var(--fs-sm); }
+  .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  .on-t { color: var(--ok); } .off-t { color: var(--bad); } .warn-t { color: var(--warn); }
+  .flag { color: var(--bad); font-size: var(--fs-sm); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  /* ==== app shell ======================================================================== */
+  .app { display: grid; grid-template-columns: var(--sb-w) minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns .18s ease; }
+  .app.collapsed { grid-template-columns: var(--sb-w-c) minmax(0, 1fr); }
+
+  .sb { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; background: var(--surface);
+    border-right: 1px solid var(--border); overflow: hidden; z-index: 20; }
+  .sb-head { height: var(--top-h); display: flex; align-items: center; gap: 10px; padding: 0 14px 0 18px; border-bottom: 1px solid var(--border); flex: none; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; letter-spacing: -.01em; white-space: nowrap; min-width: 0; }
+  .brand .mark { width: 30px; height: 26px; flex: none; }
+  .brand small { display: block; font-size: var(--fs-xs); font-weight: 600; color: var(--text3); letter-spacing: .06em; text-transform: uppercase; }
+  .sb-nav { flex: 1; overflow-y: auto; padding: 12px 10px; }
+  .nav-group { margin-bottom: 14px; }
+  .nav-label { font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text3); padding: 6px 12px; white-space: nowrap; }
+  .nav { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; margin: 1px 0; border: 0; border-radius: var(--r);
+    background: none; color: var(--text2); cursor: pointer; text-align: left; white-space: nowrap; font-weight: 500; }
+  .nav:hover { background: var(--surface3); color: var(--text); }
+  .nav.on { background: var(--accent-soft); color: var(--text); }
+  .nav.on::before { content: ""; position: absolute; left: -10px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+  .nav.on svg.i { color: var(--accent-t); }
+  .nav .count { margin-left: auto; min-width: 20px; text-align: center; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+    background: var(--warn); color: #1c1302; }
+  /* Ticket reply editor (rich text -> Markdown). */
+  .rte { border: 1px solid var(--border); border-radius: var(--r); background: var(--surface2, var(--surface)); }
+  .rte:focus-within { border-color: var(--accent); }
+  .rte-bar { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px; border-bottom: 1px solid var(--border); align-items: center; }
+  .rte-bar button { background: none; border: 0; color: var(--text2); min-width: 30px; height: 30px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; padding: 0 6px; }
+  .rte-bar button:hover { background: var(--surface3); color: var(--text); }
+  .rte-bar .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+  .rte-bar select { height: 30px; margin-left: auto; max-width: 220px; }
+  .rte-area { min-height: 150px; max-height: 420px; overflow: auto; padding: 12px 14px; outline: none; line-height: 1.55; }
+  .rte-area:empty::before { content: attr(data-ph); color: var(--text3); }
+  .rte-area blockquote, .md blockquote { border-left: 3px solid var(--accent); margin: 6px 0; padding: 2px 10px; color: var(--text2); }
+  .rte-area code, .md code { background: var(--surface3); padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; font-size: 12px; }
+  .rte-area ul, .rte-area ol, .md ul, .md ol { margin: 4px 0; padding-left: 22px; }
+  .md h4, .rte-area h4 { margin: 8px 0 4px; font-size: 15px; }
+  .md p { margin: 0 0 6px; }
+  .acct-note.internal { border-color: #b8860b; background: rgba(234, 170, 60, .08); }
+  /* Ticket / player pages: padded cards and small section headings. */
+  .tk-card { padding: 16px 18px; margin: 0; }
+  .tk-sec { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text3); font-weight: 650; margin: 0 0 10px; }
+  .tk-name { color: var(--text); font-weight: 700; font-size: 17px; text-decoration: none; }
+  .tk-name:hover { text-decoration: underline; }
+  .tk-stack { display: grid; gap: 8px; }
+  .tk-stack .btn { width: 100%; justify-content: center; }
+  /* Evidence: small cards; click = pop-up player. */
+  .ev-cards { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .ev-card { display: flex; align-items: center; gap: 10px; width: 260px; max-width: 100%; padding: 6px; border-radius: 10px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface2, var(--surface)); color: var(--text); text-align: left; font: inherit; text-decoration: none; }
+  .ev-card:hover { border-color: var(--accent); background: var(--surface3); }
+  .ev-thumb { position: relative; width: 96px; height: 54px; flex: none; border-radius: 6px; overflow: hidden; display: grid; place-items: center; }
+  .ev-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .ev-play { position: relative; width: 26px; height: 26px; border-radius: 50%; background: rgba(0,0,0,.6); color: #fff; display: grid; place-items: center; font-size: 11px; }
+  .ev-meta { min-width: 0; display: grid; gap: 2px; font-size: 12px; }
+  .ev-meta span { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Tickets: open / appeals / closed counts side by side. */
+  .nav .tkc { margin-left: auto; display: flex; gap: 4px; }
+  .nav .tkc .count { margin-left: 0; }
+  .nav .count.accent { background: var(--accent); color: #fff; }
+  .nav .count.muted { background: var(--surface3); color: var(--text2); }
+  .nav .count.pulse { box-shadow: 0 0 0 0 rgba(255, 210, 31, .7); animation: tkpulse 1.6s ease-out 3; }
+  @keyframes tkpulse { to { box-shadow: 0 0 0 8px rgba(255, 210, 31, 0); } }
+  .sb-foot { flex: none; border-top: 1px solid var(--border); padding: 12px; }
+  .me { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: var(--r); min-width: 0; }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; display: grid; place-items: center; font-weight: 700; font-size: 14px;
+    background: linear-gradient(135deg, var(--accent), #b59cff); color: #fff; }
+  .me .who { min-width: 0; flex: 1; }
+  .me b { display: block; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .collapsed .brand-text, .collapsed .nav-label, .collapsed .nav span.lbl, .collapsed .me .who, .collapsed .me .iconbtn, .collapsed .nav .count { display: none; }
+  .collapsed .sb-head { padding: 0; justify-content: center; }
+  .collapsed .sb-head .iconbtn { display: none; }
+  .collapsed .nav { justify-content: center; padding: 10px 0; }
+  .collapsed .nav-group { margin-bottom: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
+  .collapsed .nav-group:first-child { border-top: 0; }
+  .collapsed .me { justify-content: center; padding: 6px 0; }
+  .collapsed .nav.has-count::after { content: ""; position: absolute; top: 7px; right: 16px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .sb-expand { display: none; }
+  .collapsed .sb-expand { display: flex; }
+
+  .maincol { min-width: 0; display: flex; flex-direction: column; }
+  .topbar { position: sticky; top: 0; z-index: 15; height: var(--top-h); display: flex; align-items: center; gap: 12px; padding: 0 24px;
+    background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--border); }
+  .crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; color: var(--text3); white-space: nowrap; }
+  .crumbs b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+  .crumbs svg.i { width: 14px; height: 14px; }
+  .top-acts { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .live { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--text2); padding: 5px 10px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--surface); white-space: nowrap; }
+  .live.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); }
+  .iconbtn { position: relative; width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--r); border: 1px solid transparent;
+    background: none; color: var(--text2); cursor: pointer; flex: none; }
+  .iconbtn:hover { background: var(--surface3); color: var(--text); }
+  .iconbtn .badge { position: absolute; top: 3px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; font-size: 10.5px;
+    font-weight: 700; line-height: 17px; background: var(--warn); color: #1c1302; text-align: center; }
+  .mobile-only { display: none; }
+  .content { width: 100%; max-width: 1320px; margin: 0 auto; padding: 24px 24px 64px; }
+  .scrim { display: none; }
+
+  /* ==== page header ====================================================================== */
+  .page-head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  .page-head h1 { margin: 0; font-size: var(--fs-xl); letter-spacing: -.015em; line-height: 1.25; }
+  .page-head p { margin: 4px 0 0; color: var(--text2); max-width: 720px; }
+  .page-head .acts { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+
+  /* ==== cards ============================================================================ */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); margin-bottom: 18px; }
+  .card-h { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .card-h h2 { margin: 0; font-size: var(--fs-md); font-weight: 650; }
+  .card-h p { margin: 2px 0 0; color: var(--text2); font-size: var(--fs-sm); }
+  .card-h .acts { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .card-b { padding: 16px 20px; }
+  .card-b.flush { padding: 0; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; }
+  .grid2 > .card { margin-bottom: 0; }
+  .stack { display: flex; flex-direction: column; gap: 18px; margin-bottom: 18px; }
+
+  /* ==== KPIs ============================================================================= */
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 18px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 16px 18px; box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .kpi.click { cursor: pointer; } .kpi.click:hover { border-color: var(--border2); }
+  .kpi .k-top { display: flex; align-items: center; gap: 8px; color: var(--text2); font-size: var(--fs-sm); font-weight: 500; }
+  .kpi .k-ic { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-t); }
+  .kpi .k-ic.warn { background: var(--warn-soft); color: var(--warn); } .kpi .k-ic.ok { background: var(--ok-soft); color: var(--ok); }
+  .kpi .k-ic svg.i { width: 16px; height: 16px; }
+  .kpi b { font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -.02em; line-height: 1.1; }
+  .kpi b small { font-size: var(--fs-md); font-weight: 500; color: var(--text3); }
+  .kpi .k-sub { font-size: var(--fs-sm); color: var(--text3); }
+  .bar { height: 6px; border-radius: 999px; background: var(--surface3); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ok); border-radius: 999px; }
+
+  /* ==== buttons / inputs ================================================================= */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 34px; padding: 0 13px; border-radius: var(--r-sm);
+    border: 1px solid var(--border2); background: var(--surface2); color: var(--text); cursor: pointer; font-size: 13px; font-weight: 600;
+    white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
+  .btn svg.i { width: 15px; height: 15px; }
+  .btn:hover { border-color: var(--text3); background: var(--surface3); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: var(--accent-h); border-color: var(--accent-h); }
+  .btn.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: var(--ok-soft); }
+  .btn.ok:hover { background: color-mix(in srgb, var(--ok) 20%, transparent); }
+  .btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); background: transparent; }
+  .btn.danger:hover { background: var(--bad-soft); }
+  .btn.danger-solid { background: var(--bad); border-color: var(--bad); color: #fff; }
+  .btn.danger-solid:hover { filter: brightness(1.08); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--text2); }
+  .btn.ghost:hover { background: var(--surface3); color: var(--text); }
+  .btn.sm { height: 30px; padding: 0 10px; font-size: 12.5px; }
+  .btn:disabled { opacity: .45; cursor: default; pointer-events: none; }
+  input, select, textarea { height: 36px; background: var(--surface2); border: 1px solid var(--border2); border-radius: var(--r-sm); padding: 0 11px;
+    color: var(--text); transition: border-color .12s, box-shadow .12s; }
+  textarea { height: auto; padding: 9px 11px; resize: vertical; width: 100%; }
+  input::placeholder, textarea::placeholder { color: var(--text3); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .search { position: relative; flex: 1; min-width: 200px; }
+  .search svg.i { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: var(--text3); pointer-events: none; }
+  .search input { width: 100%; padding-left: 34px; }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field > span { font-size: var(--fs-sm); font-weight: 600; color: var(--text2); }
+  .field .hint { font-size: var(--fs-xs); color: var(--text3); }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); }
+  .toolbar select { min-width: 150px; }
+
+  /* ==== segmented tabs =================================================================== */
+  .seg { display: flex; gap: 4px; padding: 4px; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--r); overflow-x: auto; }
+  .seg button { display: flex; align-items: center; gap: 7px; padding: 7px 12px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text2);
+    cursor: pointer; white-space: nowrap; font-weight: 600; font-size: 13px; }
+  .seg button:hover { color: var(--text); }
+  .seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+  .seg .n { font-size: 11px; padding: 0 7px; border-radius: 999px; background: var(--surface3); color: var(--text2); line-height: 18px; }
+  .seg button.on .n { background: var(--accent-soft); color: var(--accent-t); }
+  .seg .n.warn { background: var(--warn-soft); color: var(--warn); }
+
+  /* ==== badges / status ================================================================== */
+  .badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    background: var(--surface3); color: var(--text2); white-space: nowrap; vertical-align: middle; }
+  .badge.ok, .badge.approved { background: var(--ok-soft); color: var(--ok); }
+  .badge.warn, .badge.pending { background: var(--warn-soft); color: var(--warn); }
+  .badge.bad, .badge.blocked, .badge.denied { background: var(--bad-soft); color: var(--bad); }
+  .badge.info, .badge.private { background: var(--info-soft); color: var(--info); }
+  .badge.accent { background: var(--accent-soft); color: var(--accent-t); }
+  .badge.outline { background: transparent; border: 1px solid var(--border2); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text3); flex: none; display: inline-block; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); } .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-soft); }
+  .state { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+
+  /* ==== tables =========================================================================== */
+  .tbl-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; }
+  .tbl th { text-align: left; font-size: 11.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--text3);
+    padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+  .tbl td { padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  .tbl tbody tr:last-child td { border-bottom: 0; }
+  .tbl tbody tr:hover td { background: color-mix(in srgb, var(--surface3) 55%, transparent); }
+  .tbl td .sub { display: block; color: var(--text3); font-size: var(--fs-sm); margin-top: 1px; }
+  .tbl td.acts { text-align: right; white-space: nowrap; }
+  .tbl td.acts > * + * { margin-left: 6px; }
+  .tbl td.num { font-variant-numeric: tabular-nums; }
+  .modecell { display: inline-flex; align-items: center; gap: 8px; } .modecell svg.i { color: var(--accent-t); width: 16px; height: 16px; }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--border);
+    font-size: var(--fs-sm); color: var(--text2); flex-wrap: wrap; }
+  .pager .row { gap: 8px; }
+
+  /* ==== menus ============================================================================ */
+  .menu { position: relative; display: inline-block; }
+  .menu-list { position: absolute; right: 0; top: calc(100% + 6px); min-width: 230px; padding: 6px; z-index: 30; display: none;
+    background: var(--surface); border: 1px solid var(--border2); border-radius: var(--r); box-shadow: var(--shadow); text-align: left; }
+  .menu.open .menu-list { display: block; }
+  .menu-list button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 0; color: var(--text);
+    padding: 8px 10px; border-radius: var(--r-sm); cursor: pointer; font-size: 13px; white-space: nowrap; }
+  .menu-list button svg.i { width: 15px; height: 15px; color: var(--text2); }
+  .menu-list button:hover:not(:disabled) { background: var(--surface3); }
+  .menu-list button:disabled { color: var(--text3); cursor: default; }
+  .menu-list button.danger, .menu-list button.danger svg.i { color: var(--bad); }
+  .menu-list button.danger:hover { background: var(--bad-soft); }
+  .menu-list hr { border: 0; border-top: 1px solid var(--border); margin: 6px 2px; }
+
+  /* ==== server boxes ===================================================================== */
+  .boxes { display: flex; flex-direction: column; gap: 14px; }
+  .rgroup + .rgroup { margin-top: 18px; }
+  .rgh { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text2); }
+  .rgh .n { font-weight: 600; color: var(--text3); text-transform: none; letter-spacing: 0; }
+  .srvtabs { margin-bottom: 16px; }
+  .noaccess { max-width: 560px; margin: 40px auto; text-align: center; }
+  .noaccess .code { font-size: 44px; font-weight: 800; letter-spacing: .02em; color: var(--text3); line-height: 1; margin: 10px 0 6px; }
+  .noaccess .perm { text-align: left; margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface2); }
+  .noaccess .perm b { display: block; }
+  .noaccess .acts { display: flex; gap: 8px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
+  .box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); }
+  .card .box { box-shadow: none; background: var(--surface2); }
+  .box-top { display: flex; align-items: flex-start; gap: 16px; padding: 16px 18px; flex-wrap: wrap; }
+  .box-id { display: flex; gap: 12px; flex: 1 1 320px; min-width: 0; }
+  .box-id .dot { margin-top: 7px; }
+  .box-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .box-name b { font-size: var(--fs-md); font-weight: 650; }
+  .meta { display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; margin-top: 6px; color: var(--text2); font-size: var(--fs-sm); }
+  .meta > span { display: inline-flex; align-items: center; gap: 6px; }
+  .meta svg.i { width: 13px; height: 13px; color: var(--text3); }
+  .box-stats { display: flex; gap: 6px; flex: none; }
+  .bstat { min-width: 76px; padding: 6px 12px; border-radius: var(--r); background: var(--surface2); border: 1px solid var(--border); }
+  .card .bstat { background: var(--surface); }
+  .bstat small { display: block; font-size: 11px; color: var(--text3); } .bstat b { font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
+  .box-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: none; }
+  .box-notes { display: flex; flex-direction: column; gap: 8px; padding: 0 18px 12px 39px; }
+  .note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--text2); }
+  .note svg.i { width: 14px; height: 14px; color: var(--text3); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 18px 14px 39px; }
+  .mchip { font-size: 11.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border2); color: var(--text3); }
+  .mchip.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--border)); }
+  .mchip.off { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+  details.box-servers { border-top: 1px solid var(--border); }
+  details.box-servers > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 10px 18px;
+    font-size: var(--fs-sm); font-weight: 600; color: var(--text2); user-select: none; }
+  details.box-servers > summary::-webkit-details-marker { display: none; }
+  details.box-servers > summary svg.i { width: 15px; height: 15px; transition: transform .15s; }
+  details.box-servers[open] > summary svg.i { transform: rotate(90deg); }
+  details.box-servers > summary:hover { color: var(--text); }
+  details.box-servers .tbl th { background: transparent; }
+  .reason { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r); background: var(--bad-soft); color: var(--text);
+    font-size: var(--fs-sm); }
+
+  /* ==== game modes ======================================================================= */
+  .modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .mode { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r); border: 1px solid var(--border); background: var(--surface2); min-width: 0; }
+  .mode .av { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent-t); flex: none; }
+  .mode .av.off { background: var(--surface3); color: var(--text3); }
+  .mode .grow { min-width: 0; }
+  .mode .grow b { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mode .grow span { font-size: var(--fs-sm); font-weight: 600; }
+  /* on/off switch (network-wide mode) */
+  .switch { position: relative; flex: none; width: 42px; height: 24px; border-radius: 999px; border: 0; padding: 0; cursor: pointer;
+    background: var(--border2); transition: background .15s; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .15s; }
+  .switch.on { background: var(--ok); }
+  .switch.on::after { transform: translateX(18px); }
+  .switch:hover { filter: brightness(1.1); }
+
+  /* ==== attention list / activity ======================================================== */
+  .alist { list-style: none; margin: 0; padding: 0; }
+  .alist li { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); }
+  .alist li:last-child { border-bottom: 0; }
+  .alist .a-ic { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+  .alist .a-ic svg.i { width: 16px; height: 16px; }
+  .a-ic.warn { background: var(--warn-soft); color: var(--warn); } .a-ic.bad { background: var(--bad-soft); color: var(--bad); }
+  .a-ic.info { background: var(--info-soft); color: var(--info); } .a-ic.ok { background: var(--ok-soft); color: var(--ok); }
+  .alist .grow > b { display: block; font-size: 13.5px; font-weight: 600; } .alist .grow > span { font-size: var(--fs-sm); color: var(--text2); }
+  .act-item { display: flex; gap: 12px; padding: 11px 20px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .act-item:last-child { border-bottom: 0; }
+  .act-item time { color: var(--text3); font-size: var(--fs-xs); white-space: nowrap; min-width: 62px; }
+
+  /* ==== states =========================================================================== */
+  .empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 34px 20px; color: var(--text2); }
+  .empty .e-ic { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--surface3); color: var(--text3); margin-bottom: 4px; }
+  .empty .e-ic.ok { background: var(--ok-soft); color: var(--ok); }
+  .empty b { color: var(--text); font-size: 14px; }
+  .empty.sm { padding: 18px; }
+  .sk { border-radius: var(--r); background: linear-gradient(90deg, var(--surface2) 25%, var(--surface3) 50%, var(--surface2) 75%);
+    background-size: 200% 100%; animation: sk 1.3s linear infinite; }
+  @keyframes sk { to { background-position: -200% 0; } }
+  .alert { display: flex; gap: 12px; align-items: flex-start; padding: 12px 16px; border-radius: var(--r); font-size: 13px; margin-bottom: 18px; }
+  .alert svg.i { margin-top: 1px; }
+  .alert.bad { background: var(--bad-soft); color: var(--text); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); }
+  .alert.bad svg.i { color: var(--bad); }
+  .alert.warn { background: var(--warn-soft); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent); }
+  .alert.warn svg.i { color: var(--warn); }
+  .alert.info { background: var(--info-soft); border: 1px solid color-mix(in srgb, var(--info) 30%, transparent); }
+  .alert.info svg.i { color: var(--info); }
+  .keybox { font-family: "Cascadia Mono", Consolas, monospace; background: var(--bg); border: 1px dashed var(--accent-t); padding: 12px; border-radius: var(--r);
+    word-break: break-all; font-size: 12px; margin: 10px 0; }
+
+  /* ==== toasts / modal =================================================================== */
+  .toasts { position: fixed; right: 20px; bottom: 20px; z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+  .toast { display: flex; align-items: center; gap: 10px; max-width: 420px; padding: 11px 14px; border-radius: var(--r); background: var(--surface);
+    border: 1px solid var(--border2); border-left: 3px solid var(--ok); box-shadow: var(--shadow); font-size: 13px; pointer-events: auto;
+    animation: tin .18s ease; }
+  .toast.bad { border-left-color: var(--bad); } .toast svg.i { width: 16px; height: 16px; color: var(--ok); } .toast.bad svg.i { color: var(--bad); }
+  @keyframes tin { from { transform: translateY(8px); opacity: 0; } }
+  .modal-back { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: center; padding: 20px; animation: fin .12s ease; }
+  @keyframes fin { from { opacity: 0; } }
+  .modal { width: 100%; max-width: 460px; background: var(--surface); border: 1px solid var(--border2); border-radius: var(--r-lg); box-shadow: var(--shadow);
+    padding: 22px; animation: min .16s ease; }
+  @keyframes min { from { transform: translateY(8px) scale(.98); opacity: 0; } }
+  .modal .m-head { display: flex; gap: 14px; align-items: flex-start; }
+  .modal .m-ic { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; flex: none; background: var(--accent-soft); color: var(--accent-t); }
+  .modal .m-ic.danger { background: var(--bad-soft); color: var(--bad); }
+  .modal h3 { margin: 0; font-size: 16.5px; } .modal p { margin: 6px 0 0; color: var(--text2); font-size: 13.5px; }
+  .modal .field { margin-top: 16px; }
+  .modal-acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+  .modal.wide { max-width: 640px; }
+  .notes { max-height: 46vh; overflow: auto; margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .acct-note { border: 1px solid var(--border2); border-radius: var(--r-md, 10px); padding: 10px 12px; }
+  .acct-note.event { border-style: dashed; }
+  .acct-note .n-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text3); }
+  .acct-note .n-head .grow { flex: 1; }
+  @media (max-width: 640px) { .acct-note .n-head .grow { flex-basis: 100%; order: 9; } }
+  .acct-note .n-text { margin-top: 6px; white-space: pre-wrap; word-break: break-word; }
+
+  /* ==== login ============================================================================ */
+  .login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 20px;
+    background: radial-gradient(900px 500px at 50% -10%, var(--accent-soft), transparent 70%), var(--bg); }
+  .login { width: 100%; max-width: 400px; padding: 34px 30px; text-align: center; }
+  .login .brand { justify-content: center; font-size: 20px; margin-bottom: 6px; }
+  .login .brand .mark { width: 38px; height: 34px; }
+  .login .btn { width: 100%; height: 42px; margin-top: 22px; font-size: 14px; }
+
+  /* ==== responsive ======================================================================= */
+  @media (max-width: 1100px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 900px) {
+    .app, .app.collapsed { grid-template-columns: minmax(0, 1fr); }
+    .sb { position: fixed; left: 0; top: 0; bottom: 0; width: 272px; transform: translateX(-102%); transition: transform .2s ease; box-shadow: var(--shadow); }
+    .app.nav-open .sb { transform: none; }
+    .app.nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: var(--scrim); }
+    .collapsed .brand-text, .collapsed .nav-label, .collapsed .nav span.lbl, .collapsed .me .who, .collapsed .me .iconbtn, .collapsed .nav .count { display: revert; }
+    .collapsed .nav { justify-content: flex-start; padding: 9px 12px; } .collapsed .sb-head { padding: 0 14px 0 18px; justify-content: flex-start; }
+    .collapsed .nav-group { border-top: 0; padding-top: 0; margin-bottom: 14px; } .collapsed .me { justify-content: flex-start; padding: 8px; }
+    .collapsed .nav.has-count::after { display: none; } .sb-collapse, .sb-expand, .collapsed .sb-expand { display: none; }
+    .mobile-only { display: grid; }
+    .topbar { padding: 0 14px; gap: 8px; }
+    .content { padding: 18px 14px 64px; }
+    .live .lt { display: none; }
+  }
+  @media (max-width: 720px) {
+    body { font-size: 14.5px; }
+    .page-head { align-items: flex-start; } .page-head .acts { margin-left: 0; width: 100%; }
+    .page-head .acts .btn { flex: 1; }
+    .card-h, .card-b, .toolbar, .pager { padding-left: 14px; padding-right: 14px; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .kpi { padding: 14px; } .kpi b { font-size: 23px; }
+    .btn { height: 40px; } .btn.sm { height: 34px; } input, select { height: 40px; }
+    .toolbar > * { flex: 1 1 100%; } .toolbar select { width: 100%; }
+    .box-top { padding: 14px; } .box-stats { width: 100%; } .bstat { flex: 1; min-width: 0; }
+    .box-acts { width: 100%; } .box-acts > .btn { flex: 1 1 auto; } .box-acts .menu { flex: 0 0 auto; }
+    .box-notes, .chips { padding-left: 14px; padding-right: 14px; }
+    details.box-servers > summary { padding: 10px 14px; }
+    /* tables become stacked cards */
+    table.tbl.rt thead { display: none; }
+    table.tbl.rt, .tbl.rt tbody, .tbl.rt tr, .tbl.rt td { display: block; width: 100%; }
+    .tbl.rt tr { padding: 10px 14px; border-bottom: 1px solid var(--border); }
+    .tbl.rt tbody tr:last-child { border-bottom: 0; }
+    .tbl.rt td { border: 0; padding: 4px 0; display: flex; justify-content: space-between; gap: 12px; text-align: right; }
+    .tbl.rt td::before { content: attr(data-label); color: var(--text3); font-size: 12px; text-align: left; flex: none; }
+    .tbl.rt td[data-label=""]::before { content: none; }
+    .tbl.rt td:first-child { display: block; text-align: left; padding-bottom: 6px; }
+    .tbl.rt td:first-child::before { content: none; }
+    .tbl.rt td.acts { justify-content: flex-end; flex-wrap: wrap; padding-top: 8px; }
+    .tbl.rt tbody tr:hover td { background: none; }
+    .toasts { left: 12px; right: 12px; bottom: 12px; align-items: stretch; } .toast { max-width: none; }
+    .modal-back { place-items: end center; padding: 0; } .modal { border-radius: var(--r-lg) var(--r-lg) 0 0; max-width: none; padding: 20px 18px 24px; }
+    .modal-acts .btn { flex: 1; }
+    .menu-list { position: fixed; left: 12px; right: 12px; top: auto; bottom: 12px; min-width: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (max-width: 1000px) { .tk-grid { grid-template-columns: minmax(0,1fr) !important; } }
+  /* box panel extras */
+  .hidden { display: none !important; }
+  .login .field { text-align: left; margin-top: 14px; }
+  .login form .btn { width: 100%; justify-content: center; margin-top: 18px; }
+  .srv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .srv { border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .srv-top { display: flex; align-items: center; gap: 10px; }
+  .srv-top b { font-size: 15px; }
+  .srv-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .srv-stats div { background: var(--surface2); border-radius: 8px; padding: 8px 10px; }
+  .srv-stats small { display: block; color: var(--text3); font-size: 11px; }
+  .srv-stats b { font-size: 14px; }
+  .srv-switches { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
+  .srv-switches label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text2); }
+  .srv-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+  .kv small { display: block; color: var(--text3); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+  .kv b { font-size: 14px; word-break: break-all; }
+  pre.log { max-height: 60vh; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--r);
+    padding: 12px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; margin: 0; }
+  .once { font-family: ui-monospace, Consolas, monospace; font-size: 18px; letter-spacing: .04em; background: var(--surface2);
+    border: 1px dashed var(--border); border-radius: 8px; padding: 10px 14px; user-select: all; text-align: center; }
+  .modes-pick { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
+  .modes-pick label, .radio-row label { display: inline-flex; gap: 6px; align-items: center; }
+  .radio-row { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 6px; }
+  .noaccess { max-width: 560px; margin: 40px auto; text-align: center; }
+  .noaccess .code { font-size: 44px; font-weight: 800; color: var(--text3); line-height: 1; margin: 10px 0 6px; }
+  .noaccess .perm { text-align: left; margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface2); }
+  .noaccess .perm b { display: block; }
+  .noaccess .acts { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Rumbleverse Server</h1>
-  <div class="row">
-    <button id="btnPw" class="hidden">Change password</button>
-    <button id="btnLogout" class="hidden">Log out</button>
-  </div>
-</header>
-<main>
-
-<!-- login -->
-<section id="vLogin" class="card narrow hidden">
-  <h2>Log in</h2>
-  <form id="fLogin">
-    <label for="lpw">Password</label>
-    <input id="lpw" type="password" autocomplete="current-password" required>
-    <p class="muted">First start: the password is in the container log (<code>podman logs &lt;name&gt;</code>).</p>
-    <button class="primary" type="submit">Log in</button>
-    <p id="mLogin" class="msg err"></p>
-  </form>
-</section>
-
-<!-- password change -->
-<section id="vPw" class="card narrow hidden">
-  <h2>Choose your password</h2>
-  <form id="fPw">
-    <p id="pwWhy" class="muted">Replace the generated password with your own.</p>
-    <label for="pcur">Current password</label>
-    <input id="pcur" type="password" autocomplete="current-password" required>
-    <label for="pnew">New password (at least 10 characters)</label>
-    <input id="pnew" type="password" autocomplete="new-password" minlength="10" required>
-    <label for="pnew2">New password again</label>
-    <input id="pnew2" type="password" autocomplete="new-password" minlength="10" required>
-    <div class="row" style="margin-top:12px">
-      <button class="primary" type="submit">Save password</button>
-      <button type="button" id="pwCancel" class="hidden">Cancel</button>
-    </div>
-    <p id="mPw" class="msg err"></p>
-  </form>
-</section>
-
-<!-- setup wizard -->
-<section id="vSetup" class="hidden">
-  <div class="card">
-    <h2 id="sTitle">Set up your server</h2>
-    <p id="sBusy" class="hidden"><b>Setup is running</b> (started by the installer or from this page). Nothing to fill in -
-      the page switches to your server when it's done. Progress is below.</p>
-    <p class="muted">Your game zip must be mounted in the container (see the README). Setup unpacks it, registers the
-      server with the rVclient backend, downloads the server kit through the backend and writes the configs.</p>
-    <form id="fSetup">
-      <label>Kind of server</label>
-      <div class="row">
-        <label class="switch"><input type="radio" name="edition" value="community" checked> Community (public matchmaking, needs approval)</label>
-        <label class="switch"><input type="radio" name="edition" value="private"> Private (you and friends)</label>
-      </div>
-      <div id="sCommunity">
-        <label for="sContact">Your Discord name (so the admins can reach you about approval)</label>
-        <input id="sContact" maxlength="60">
-      </div>
-      <div id="sPrivate" class="hidden">
-        <label for="sCode">Setup code (launcher: Server Status &gt; My private servers &gt; Set up a private server; valid 30 minutes)</label>
-        <input id="sCode" maxlength="40" placeholder="ABCDE-FGH23">
-      </div>
-      <label for="sName">Server name</label>
-      <input id="sName" maxlength="60" placeholder="e.g. Tokyo Community">
-      <div class="grid">
-        <div><label for="sIp">Public IP players connect to</label><input id="sIp" placeholder="detecting..."></div>
-        <div id="sRegionBox"><label for="sRegion">Region</label><select id="sRegion"></select></div>
-      </div>
-      <label>Modes to run (each needs about 4 GB of RAM)</label>
-      <p class="muted" id="sFit"></p>
-      <div class="modes-pick" id="sModes"></div>
-      <details style="margin-top:12px"><summary class="muted">Already registered? Use an existing node id and key</summary>
-        <div class="grid">
-          <div><label for="sNodeId">Node id</label><input id="sNodeId" placeholder="node-..."></div>
-          <div><label for="sNodeKey">Node key</label><input id="sNodeKey" type="password"></div>
-        </div>
-      </details>
-      <div class="row" style="margin-top:14px"><button class="primary" type="submit" id="sGo">Start setup</button></div>
-      <p id="mSetup" class="msg err"></p>
-    </form>
-  </div>
-  <div class="card" id="sProgress">
-    <h2>Setup progress</h2>
-    <pre id="sLog">Waiting for setup to start.</pre>
-  </div>
-</section>
-
-<!-- dashboard -->
-<section id="vDash" class="hidden">
-  <div class="card">
-    <div class="row" style="justify-content:space-between">
-      <h2 id="dName" style="margin:0">Your server</h2>
-      <span id="dReview" class="chip">...</span>
-    </div>
-    <div class="grid" style="margin-top:12px">
-      <div><div class="k">Node</div><div class="v" id="dNode">-</div></div>
-      <div><div class="k">Kind</div><div class="v" id="dEdition">-</div></div>
-      <div><div class="k">Region</div><div class="v" id="dRegion">-</div></div>
-      <div><div class="k">Public IP</div><div class="v" id="dIp">-</div></div>
-      <div><div class="k">Server kit</div><div class="v" id="dKit">-</div></div>
-      <div><div class="k">Supervisor</div><div class="v" id="dSup">-</div></div>
-    </div>
-    <p id="dReason" class="muted"></p>
-    <div class="row" style="margin-top:8px">
-      <button id="bUpdate">Update server kit</button>
-      <button id="bRollback">Roll back</button>
-      <button id="bRestartAll">Restart all modes</button>
-      <button id="bSupStart" class="hidden primary">Start all servers</button>
-      <button id="bSupStop" class="danger">Stop all servers</button>
-      <button id="bSupRestart">Restart supervisor</button>
-    </div>
-    <p id="mDash" class="msg"></p>
-  </div>
-
-  <div class="card">
-    <h2>Modes</h2>
-    <div class="table-wrap">
-    <table>
-      <thead><tr><th>Mode</th><th>On</th><th title="Zero Wait: the next match is ready the moment one ends (needs memory for one more server of the mode)">Zero Wait</th><th>State</th><th>Players</th><th class="hide-sm">Uptime</th>
-        <th class="hide-sm">Memory</th><th class="hide-sm">Restarts / crashes</th><th></th></tr></thead>
-      <tbody id="tModes"></tbody>
-    </table>
-    </div>
-    <p class="muted">Switching a mode off stops an empty server at once; a server with players closes after its match.
-      Settings changes take effect at the next restart (BR modes restart after every match).
-      Zero Wait: players queue straight into the next match when one ends - a second server of the mode is
-      already started and waiting (needs memory for one more server of that mode, and its port, the mode's
-      port + 100, open to players).</p>
-  </div>
-
-  <div class="card">
-    <h2>Machine</h2>
-    <div class="grid">
-      <div><div class="k">Memory available</div><div class="v" id="yMem">-</div></div>
-      <div><div class="k">Swap / zram used</div><div class="v" id="ySwap">-</div></div>
-      <div><div class="k">Load (1/5/15 min)</div><div class="v" id="yLoad">-</div></div>
-      <div><div class="k">Disk free</div><div class="v" id="yDisk">-</div></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">Logs</h2>
-      <div class="row"><select id="lWhich" style="width:auto"></select><button id="lRefresh">Refresh</button></div>
-    </div>
-    <pre id="lText" style="margin-top:12px"></pre>
-  </div>
-</section>
-
-<dialog id="dlgSettings">
-  <form id="fSettings" method="dialog">
-    <h2 id="stTitle" style="margin-top:0">Settings</h2>
-    <div id="stFields"></div>
-    <label class="switch" style="margin-top:12px"><input type="checkbox" id="stRestart"> Restart this server now (ends a match in progress)</label>
-    <div class="row" style="margin-top:14px">
-      <button class="primary" value="save" id="stSave">Save</button>
-      <button value="cancel" formnovalidate>Cancel</button>
-    </div>
-    <p id="mSt" class="msg err"></p>
-  </form>
-</dialog>
-
-</main>
+<div id="app"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
 <script>
-const $ = id => document.getElementById(id);
-const views = ['vLogin', 'vPw', 'vSetup', 'vDash'];
-let timer = null, nodeTimer = null, current = null, settingsMode = null, lastPairs = null;
+// ---- icons (inline SVG, no external files) -------------------------------------------
+const I = {
+  flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>',
+  send: '<path d="M21 3 10 14"/><path d="M21 3l-6.5 18-4-8-8-4z"/>',
+  servers:'<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/>',
+  users: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c.6-3.4 3-5.2 6-5.2s5.4 1.8 6 5.2"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.6c2.6.2 4.4 1.9 5 4.6"/>',
+  user: '<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.8 3.6-6 7-6s6.2 2.2 7 6"/>',
+  doc: '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>',
+  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/>',
+  pad: '<path d="M7 8h10a4 4 0 0 1 4 4l-.5 4a2.5 2.5 0 0 1-4.3 1.3L14.5 15h-5l-1.7 2.3A2.5 2.5 0 0 1 3.5 16L3 12a4 4 0 0 1 4-4z"/><path d="M7.5 11v3M6 12.5h3M16 12h.01M18 13.5h.01"/>',
+  duo: '<circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2.5 19c.5-3 2.7-4.8 5.5-4.8S13 16 13.5 19M10.5 19c.5-3 2.7-4.8 5.5-4.8S21 16 21.5 19"/>',
+  trio: '<circle cx="12" cy="7" r="2.6"/><circle cx="5.5" cy="10" r="2.3"/><circle cx="18.5" cy="10" r="2.3"/><path d="M7.5 20c.4-3 2.2-4.6 4.5-4.6s4.1 1.6 4.5 4.6M1.5 19.5c.3-2.3 1.8-3.6 4-3.6M22.5 19.5c-.3-2.3-1.8-3.6-4-3.6"/>',
+  play: '<path d="M7 5l12 7-12 7z" fill="currentColor"/>',
+  power: '<path d="M12 3v9M6.3 7a8 8 0 1 0 11.4 0"/>',
+  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
+  restart: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  logout: '<path d="M10 5H5v14h5M15 8l4 4-4 4M19 12H9"/>',
+  pin: '<path d="M12 21s-6-5.3-6-10a6 6 0 0 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2"/>',
+  ip: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/>',
+  bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+  more: '<circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/>',
+  activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
+  cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/><path d="M12 12v5M9.5 14.5L12 17l2.5-2.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+  tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.3"/>',
+};
+const ic = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${I[name] || ''}</svg>`;
+const LOGO = `<svg class="mark" viewBox="0 0 40 34" aria-hidden="true"><defs><linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#6c4cf5"/><stop offset="1" stop-color="#b59cff"/></linearGradient></defs>
+  <path d="M2 3h13l8 15 8-15h7L25 31h-6L10 13H8l4 18H6z" fill="url(#lg)"/></svg>`;
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pref = { get(k, d) { try { return localStorage.getItem('rvb.' + k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('rvb.' + k, v); } catch { /* private window */ } } };
+document.documentElement.dataset.theme = pref.get('theme', 'dark');
 
-function show(v) {
-  views.forEach(x => $(x).classList.toggle('hidden', x !== v));
-  const inApp = v === 'vDash' || v === 'vSetup';
-  $('btnLogout').classList.toggle('hidden', v === 'vLogin');
-  $('btnPw').classList.toggle('hidden', !inApp);
-  current = v;
+let me = null, view = 'dashboard', timer = null, st = null, nodeInfo = null, perms = [], noAccessFor = null, secure = true, local = true;
+// can(<permission>) - the owner can do everything. The box checks the same on every request; this only hides buttons.
+const can = p => !!me && (me.role === 'owner' || (me.perms || []).includes(p));
+
+// ---- shared pieces (as in the rVclient admin panel) --------------------------------------------
+let noAccessAt = 0;
+function toast(msg, bad) {
+  if (bad && Date.now() - noAccessAt < 2000) return;
+  const t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.setAttribute('role', bad ? 'alert' : 'status');
+  t.innerHTML = `${ic(bad ? 'warn' : 'check')}<span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3800);
 }
+// Styled confirm() / prompt(); html = trusted markup we build ourselves.
+function dialog({ title, message = '', html = '', input = null, confirm = 'Confirm', cancel = 'Cancel', danger = false, icon }) {
+  return new Promise(resolve => {
+    const back = document.createElement('div');
+    back.className = 'modal-back';
+    back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt">
+      <div class="m-head"><div class="m-ic ${danger ? 'danger' : ''}">${ic(icon || (danger ? 'warn' : 'info'))}</div>
+        <div class="grow"><h3 id="mt">${esc(title)}</h3>${message ? `<p>${esc(message).replace(/\n/g, '<br>')}</p>` : ''}</div></div>
+      ${html}
+      ${input ? `<label class="field"><span>${esc(input.label || '')}</span><input id="m-in" value="${esc(input.value || '')}" placeholder="${esc(input.placeholder || '')}"></label>` : ''}
+      <div class="modal-acts">${cancel ? `<button class="btn ghost" data-x>${esc(cancel)}</button>` : ''}
+        <button class="btn ${danger ? 'danger-solid' : 'primary'}" data-ok>${esc(confirm)}</button></div></div>`;
+    const done = v => { back.remove(); document.removeEventListener('keydown', key); resolve(v); };
+    const ok = () => done(input ? back.querySelector('#m-in').value : back);
+    const no = () => done(input ? null : false);
+    const key = e => { if (e.key === 'Escape') no(); if (e.key === 'Enter' && !input && e.target.tagName !== 'TEXTAREA') ok(); };
+    back.addEventListener('mousedown', e => { if (e.target === back) no(); });
+    back.querySelector('[data-x]')?.addEventListener('click', no);
+    back.querySelector('[data-ok]').onclick = ok;
+    document.addEventListener('keydown', key);
+    document.body.appendChild(back);
+    (back.querySelector('#m-in') || back.querySelector('input,select') || back.querySelector('[data-ok]')).focus();
+  });
+}
+const pageHead = (title, desc, acts = '') => `<div class="page-head"><div class="grow"><h1>${esc(title)}</h1>${desc ? `<p>${desc}</p>` : ''}</div>${acts ? `<div class="acts">${acts}</div>` : ''}</div>`;
+const emptyState = (title, text = '', icon = 'info') => `<div class="empty"><div class="e-ic">${ic(icon)}</div><b>${esc(title)}</b>${text ? `<span>${text}</span>` : ''}</div>`;
+const fmtUp = s => !s ? '-' : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+const gb = mb => mb == null ? '-' : `${(mb / 1024).toFixed(1)} GB`;
+const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); };
 
+// ---- API -------------------------------------------------------------------------------------------
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', 'x-rv-ui': '1', ...(opts.headers || {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const r = await fetch(path, { method: opts.method || 'GET', credentials: 'same-origin',
+    headers: { 'content-type': 'application/json', 'x-rv-ui': '1' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const j = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
-  if (r.status === 401 && path !== '/api/login') { stop(); show('vLogin'); throw new Error(j.error); }
-  if (r.status === 403 && /new password first/.test(j.error || '')) { stop(); pwView(true); throw new Error(j.error); }
-  if (!r.ok || j.success === false) throw new Error(j.error || `HTTP ${r.status}`);
+  if (r.status === 401 && path !== '/api/login') { me = null; clearInterval(timer); renderLogin('', j.upgraded); throw new Error(j.error || 'Please log in.'); }
+  if (r.status === 403 && (j.ownerSetup || j.mustChange)) { boot(); throw new Error(j.error); }
+  if (r.status === 403) noAccessDialog(j);
+  if (!r.ok || j.success === false) { const e = new Error(j.error || `HTTP ${r.status}`); e.data = j; throw e; }
   return j;
 }
-const post = (p, body = {}) => api(p, { method: 'POST', body });
-function msg(el, text, ok = false) { $(el).textContent = text || ''; $(el).className = 'msg ' + (ok ? 'ok' : 'err'); }
-function stop() { clearInterval(timer); timer = null; }
-const fmtUp = s => !s ? '-' : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const get = p => api(p), post = (p, body = {}) => api(p, { method: 'POST', body });
 
-function pwView(forced) {
-  $('pwWhy').textContent = forced ? 'Replace the generated password with your own before continuing.' : 'Change your admin password.';
-  $('pwCancel').classList.toggle('hidden', forced);
-  ['pcur', 'pnew', 'pnew2'].forEach(i => $(i).value = '');
-  msg('mPw', ''); show('vPw');
+// ---- sign in, first owner login, password change -------------------------------------------------
+function authCard(inner) {
+  clearInterval(timer);
+  $('#app').innerHTML = `<div class="login-wrap"><div class="card login">
+    <div class="brand">${LOGO}<span>Server Admin</span></div>${inner}</div></div>`;
+}
+function renderLogin(err = '', upgraded = false) {
+  authCard(`<p class="muted" style="margin:0">Your Rumbleverse server's control panel</p>
+    ${upgraded ? `<div class="alert warn" style="margin:18px 0 0;text-align:left">${ic('info')}<span>This panel now has a user name and password for each person. The old single password no longer works: on the server, run <b>rv owner-password</b> for the owner's one-time login.</span></div>` : ''}
+    ${err ? `<div class="alert bad" style="margin:18px 0 0;text-align:left">${ic('warn')}<span>${esc(err)}</span></div>` : ''}
+    <form id="flogin">
+      <label class="field"><span>User name</span><input id="lu" autocomplete="username" required></label>
+      <label class="field"><span>Password</span><input id="lp" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">${ic('user')} Sign in</button>
+    </form>
+    <p class="dim small" style="margin:14px 0 0">First time? On the server run <span class="mono">rv owner-password</span> (Linux: podman exec rvserver rv owner-password) and sign in as <b>owner</b> with the one-time password.</p>`);
+  $('#lu').focus();
+  $('#flogin').onsubmit = async e => {
+    e.preventDefault();
+    try { await post('/api/login', { username: $('#lu').value.trim(), password: $('#lp').value }); boot(); }
+    catch (x) { renderLogin(x.message); }
+  };
+}
+function renderOwnerSetup(err = '') {
+  authCard(`<h2 style="margin:6px 0 4px">Welcome, owner</h2>
+    <p class="muted" style="margin:0">The one-time password worked. Choose the user name and password you'll sign in with from now on - the one-time password then stops working.</p>
+    ${err ? `<div class="alert bad" style="margin:18px 0 0;text-align:left">${ic('warn')}<span>${esc(err)}</span></div>` : ''}
+    <form id="fown">
+      <label class="field"><span>Your user name</span><input id="ou" autocomplete="username" required minlength="3" maxlength="32" placeholder="e.g. rfoster"></label>
+      <label class="field"><span>Your password (10+ characters)</span><input id="op" type="password" autocomplete="new-password" required minlength="10"></label>
+      <label class="field"><span>Password again</span><input id="op2" type="password" autocomplete="new-password" required minlength="10"></label>
+      <button class="btn primary" type="submit">${ic('check')} Create my login</button>
+    </form>`);
+  $('#ou').focus();
+  $('#fown').onsubmit = async e => {
+    e.preventDefault();
+    if ($('#op').value !== $('#op2').value) return renderOwnerSetup('The two passwords are different.');
+    try { await post('/api/owner-setup', { username: $('#ou').value.trim(), password: $('#op').value }); toast('Your login is ready'); boot(); }
+    catch (x) { renderOwnerSetup(x.message); }
+  };
+}
+function passwordForm(id) {
+  return `<form id="${id}">
+    <label class="field"><span>Current password</span><input id="pc" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>New password (10+ characters)</span><input id="pn" type="password" autocomplete="new-password" required minlength="10"></label>
+    <label class="field"><span>New password again</span><input id="pn2" type="password" autocomplete="new-password" required minlength="10"></label>
+    <button class="btn primary" type="submit" style="margin-top:16px">${ic('check')} Change password</button></form>`;
+}
+async function submitPassword(after) {
+  if ($('#pn').value !== $('#pn2').value) return toast('The two new passwords are different', true);
+  try { await post('/api/password', { current: $('#pc').value, next: $('#pn').value }); toast('Password changed - your other sign-ins were ended'); after(); }
+  catch (x) { toast(x.message, true); }
+}
+function renderForcedPassword() {
+  authCard(`<h2 style="margin:6px 0 4px">Choose your own password</h2>
+    <p class="muted" style="margin:0">You signed in with a starting password from the owner. Replace it before you continue.</p>${passwordForm('fpw')}`);
+  $('#pc').focus();
+  $('#fpw').onsubmit = e => { e.preventDefault(); submitPassword(boot); };
 }
 
-async function start() {
-  try {
-    const st = await api('/api/status');
-    if (!st.configured) return setupView(st);
-    dashView();
-  } catch { /* api() switched the view */ }
+// ---- No access (403) ----------------------------------------------------------------------------
+const permInfo = id => perms.find(p => p.id === id) || (id === 'team' ? { label: 'Team & Roles', desc: 'Only the server owner manages the team.' } : null);
+function noAccessDialog(j) {
+  noAccessAt = Date.now();
+  const p = j.missing ? permInfo(j.missing) : null;
+  dialog({ title: '403: No access', icon: 'shield', danger: true, confirm: 'OK', cancel: '',
+    html: `<div class="noaccess" style="margin:0;max-width:none;text-align:left">${p ? `<div class="perm"><b>${esc(p.label)}</b><span class="dim small">${esc(p.desc || '')}</span></div>` : `<p>${esc(j.error || 'Your role does not allow this.')}</p>`}
+      <p class="small dim" style="margin:12px 0 0">Your role: <b>${esc(me?.roleName || me?.role || '?')}</b>. Ask the server owner to add it to your role in Team &amp; Roles.</p></div>` });
+  get('/api/me').then(r => { if (me) me.perms = r.me.perms; }).catch(() => {});
+}
+function noAccessView(v) {
+  const p = permInfo(v.need);
+  return `<div class="card noaccess"><div class="card-b"><div class="e-ic" style="margin:0 auto">${ic('shield')}</div><div class="code">403</div>
+    <h2 style="margin:0">You don't have access to ${esc(v.label)}</h2><p class="dim" style="margin:8px 0 0">It needs this permission:</p>
+    ${p ? `<div class="perm"><b>${esc(p.label)}</b><span class="dim small">${esc(p.desc || '')}</span></div>` : ''}
+    <p class="small dim" style="margin:14px 0 0">Your role: <b>${esc(me.roleName || me.role)}</b>. Ask the server owner to add it in Team &amp; Roles - then reload this page.</p>
+    <div class="acts"><button class="btn primary" data-go="dashboard">${ic('home')} Dashboard</button></div></div></div>`;
 }
 
-// ---- login / password ----
-$('fLogin').onsubmit = async e => {
-  e.preventDefault(); msg('mLogin', '');
-  try {
-    const r = await post('/api/login', { password: $('lpw').value });
-    $('lpw').value = '';
-    if (r.mustChange) return pwView(true);
-    start();
-  } catch (err) { msg('mLogin', err.message); }
-};
-$('fPw').onsubmit = async e => {
-  e.preventDefault();
-  if ($('pnew').value !== $('pnew2').value) return msg('mPw', 'The new passwords do not match.');
-  try { await post('/api/password', { current: $('pcur').value, next: $('pnew').value }); start(); }
-  catch (err) { msg('mPw', err.message); }
-};
-$('pwCancel').onclick = () => start();
-$('btnPw').onclick = () => { stop(); pwView(false); };
-$('btnLogout').onclick = async () => { stop(); try { await post('/api/logout'); } catch {} show('vLogin'); };
-
-// ---- setup ----
-let setupFilled = false;
-async function setupView() {
-  show('vSetup');
-  if (!setupFilled) {
-    setupFilled = true;
-    $('sModes').innerHTML = ['solo', 'playground', 'duos', 'trios', 'squads'].map(m =>
-      `<label class="switch"><input type="checkbox" value="${m}" ${['solo', 'playground'].includes(m) ? 'checked' : ''}> ${m}</label>`).join('');
-    api('/api/setup/detect').then(d => {
-      if (!$('sIp').value) $('sIp').value = d.publicIp || '';
-      if (d.memMb) {
-        $('sFit').textContent = `This machine has ${(d.memMb / 1024).toFixed(1)} GB of RAM: about ${d.fit} mode${d.fit > 1 ? 's' : ''} fit` +
-          (d.ksm ? ' (memory sharing is on).' : '. With memory sharing (RV_KSM=on) more fit, see the README.');
-        $('sModes').querySelectorAll('input').forEach((c, k) => c.checked = k < d.fit || (d.fit === 1 && k === 0));
-      }
-      const best = Object.entries(d.pings).filter(([, ms]) => ms != null).sort((a, b) => a[1] - b[1])[0]?.[0];
-      $('sRegion').innerHTML = Object.entries(d.regions).map(([k, n]) =>
-        `<option value="${k}" ${k === best ? 'selected' : ''}>${esc(n)} (${k}) ${d.pings[k] == null ? '- no answer' : d.pings[k] + ' ms'}</option>`).join('');
-    }).catch(() => {});
-  }
-  pollSetup();
-  stop(); timer = setInterval(pollSetup, 2000);
+// ---- shell -------------------------------------------------------------------------------------------
+const VIEWS = [
+  { id: 'dashboard', label: 'Dashboard', icon: 'home', need: 'view', group: 'Server' },
+  { id: 'servers', label: 'Servers', icon: 'servers', need: 'view', group: 'Server' },
+  { id: 'updates', label: 'Updates', icon: 'cloud', need: 'view', group: 'Server' },
+  { id: 'logs', label: 'Logs', icon: 'doc', need: 'logs', group: 'Server' },
+  { id: 'team', label: 'Team & Roles', icon: 'users', need: 'team', group: 'Administration' },
+  { id: 'audit', label: 'Audit Log', icon: 'shield', need: 'audit', group: 'Administration' },
+  { id: 'account', label: 'My account', icon: 'user', group: 'Administration' },
+];
+const viewOf = id => VIEWS.find(v => v.id === id) || VIEWS[0];
+function shell() {
+  const views = VIEWS.filter(v => !v.need || can(v.need));
+  const groups = [...new Set(views.map(v => v.group))];
+  $('#app').innerHTML = `<div class="app ${pref.get('sidebar', '') === 'collapsed' ? 'collapsed' : ''}" id="shell">
+    <aside class="sb" aria-label="Main navigation">
+      <div class="sb-head"><div class="brand">${LOGO}<div class="brand-text">Server<small>Admin</small></div></div>
+        <button class="iconbtn sb-collapse" id="sbtoggle" style="margin-left:auto" title="Collapse sidebar" aria-label="Collapse sidebar">${ic('sidebar')}</button></div>
+      <nav class="sb-nav">${groups.map(g => `<div class="nav-group"><div class="nav-label">${g}</div>
+        ${views.filter(v => v.group === g).map(v => `<button class="nav" data-v="${v.id}" title="${v.label}">${ic(v.icon)}<span class="lbl">${v.label}</span></button>`).join('')}</div>`).join('')}
+        <button class="nav sb-expand" id="sbexpand" title="Expand sidebar">${ic('sidebar')}</button></nav>
+      <div class="sb-foot"><div class="me"><div class="avatar" aria-hidden="true">${esc((me.name || '?')[0].toUpperCase())}</div>
+        <div class="who"><b title="${esc(me.name)}">${esc(me.name)}</b><span class="badge accent">${esc(me.roleName || me.role)}</span></div>
+        <button class="iconbtn" id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div></div>
+    </aside>
+    <div class="scrim" id="scrim"></div>
+    <div class="maincol">
+      <header class="topbar">
+        <button class="iconbtn mobile-only" id="navopen" aria-label="Open navigation">${ic('menu')}</button>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="top-acts">
+          <button class="iconbtn" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme">${ic(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button>
+        </div>
+      </header>
+      ${!secure && !local ? `<div class="alert bad" style="margin:12px 24px 0">${ic('warn')}<span><b>Not secure:</b> this page reached you over plain HTTP, so your password can be read on the way. Use a Cloudflare Tunnel or an SSH tunnel (README: Securing the admin panel).</span></div>` : ''}
+      <main id="main" class="content"></main>
+    </div></div>`;
+  const shellEl = $('#shell');
+  document.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { go(b.dataset.v); shellEl.classList.remove('nav-open'); });
+  const setCollapsed = on => { shellEl.classList.toggle('collapsed', on); pref.set('sidebar', on ? 'collapsed' : ''); };
+  $('#sbtoggle').onclick = () => setCollapsed(true);
+  $('#sbexpand').onclick = () => setCollapsed(false);
+  $('#navopen').onclick = () => shellEl.classList.add('nav-open');
+  $('#scrim').onclick = () => shellEl.classList.remove('nav-open');
+  $('#theme').onclick = () => {
+    const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t; pref.set('theme', t); $('#theme').innerHTML = ic(t === 'light' ? 'moon' : 'sun');
+  };
+  $('#logout').onclick = async () => { await post('/api/logout').catch(() => {}); me = null; renderLogin(); };
 }
-document.querySelectorAll('input[name=edition]').forEach(r => r.onchange = () => {
-  const priv = document.querySelector('input[name=edition]:checked').value === 'private';
-  $('sPrivate').classList.toggle('hidden', !priv); $('sCommunity').classList.toggle('hidden', priv);
-  $('sRegionBox').classList.toggle('hidden', priv);
-});
-async function pollSetup() {
-  try {
-    const s = await api('/api/setup');
-    if (s.log.length) { const pre = $('sLog'); pre.textContent = s.log.join('\n'); pre.scrollTop = pre.scrollHeight; }
-    $('sGo').disabled = s.running;
-    // A setup already running (e.g. from the installer's answers): show its progress, not an empty form to fill in.
-    $('fSetup').classList.toggle('hidden', s.running); $('sBusy').classList.toggle('hidden', !s.running);
-    $('sTitle').textContent = s.running ? 'Setting up your server' : 'Set up your server';
-    if (s.error) msg('mSetup', s.error);
-    if (s.configured && !s.running) { stop(); dashView(); }
-  } catch {}
+function go(v) {
+  if (location.hash.slice(1) !== v) { location.hash = v; return; }
+  view = VIEWS.some(x => x.id === v) ? v : 'dashboard';
+  show();
 }
-$('fSetup').onsubmit = async e => {
-  e.preventDefault(); msg('mSetup', '');
-  const edition = document.querySelector('input[name=edition]:checked').value;
-  const modes = [...$('sModes').querySelectorAll('input:checked')].map(i => i.value);
-  if (!modes.length) return msg('mSetup', 'Pick at least one mode.');
-  try {
-    await post('/api/setup', { edition, setupCode: $('sCode').value, contact: $('sContact').value, name: $('sName').value,
-      modes, publicIp: $('sIp').value, region: edition === 'private' ? '' : $('sRegion').value,
-      nodeId: $('sNodeId').value, nodeKey: $('sNodeKey').value });
-    $('sLog').textContent = 'Setup started...';
-  } catch (err) { msg('mSetup', err.message); }
-};
+window.addEventListener('hashchange', () => { if (me && !me.mustChange) go(location.hash.slice(1) || 'dashboard'); });
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
 
-// ---- dashboard ----
-function dashView() {
-  show('vDash');
-  refresh(); loadNode(); loadLog();
-  stop(); timer = setInterval(() => { refresh(); }, 5000);
-  if (!nodeTimer) nodeTimer = setInterval(() => { if (current === 'vDash') loadNode(); }, 60000);
+function show() {
+  clearInterval(timer);
+  const v = viewOf(view);
+  document.querySelectorAll('[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === v.id));
+  $('#crumbs').innerHTML = `<span>${esc(v.group)}</span>${ic('chev')}<b>${esc(v.label)}</b>`;
+  document.title = `${v.label} · Server Admin`;
+  if (v.need && !can(v.need)) { $('#main').innerHTML = noAccessView(v); return; }
+  const draw = { dashboard: drawDashboard, servers: drawServers, updates: drawUpdates, logs: drawLogs, team: drawTeam, audit: drawAudit, account: drawAccount }[v.id];
+  $('#main').innerHTML = `<div class="card"><div class="card-b dim">Loading...</div></div>`;
+  draw();
+  if (v.id === 'dashboard' || v.id === 'servers') timer = setInterval(() => { if (!document.querySelector('.modal-back')) draw(true); }, 5000);
+}
+
+// ---- data ---------------------------------------------------------------------------------------
+async function loadStatus() { st = await get('/api/status'); return st; }
+async function loadNode(force) {
+  if (!force && nodeInfo && Date.now() - nodeInfo.at < 60000) return nodeInfo;
+  try { nodeInfo = { ...(await get('/api/node')), at: Date.now() }; } catch (e) { nodeInfo = { error: e.message, at: Date.now() }; }
+  return nodeInfo;
 }
 function stateOf(i) {
-  if (!i.running) return i.modeOff ? ['OFF', 'off'] : i.relaunchPending ? ['RESTARTING', 'booting'] : i.want === 'stopped' ? ['STOPPED', 'off'] : ['DOWN', 'down'];
-  if (i.closeAfterMatch) return ['CLOSING', 'booting'];
-  return i.heartbeat ? [i.joinable === false ? 'UP (not joinable)' : 'UP', 'up'] : ['BOOTING', 'booting'];
+  if (!i.running) return i.modeOff ? ['Off', ''] : i.relaunchPending ? ['Restarting', 'warn'] : i.want === 'stopped' ? ['Stopped', ''] : ['Down', 'bad'];
+  if (i.closeAfterMatch) return ['Closing after match', 'warn'];
+  return i.heartbeat ? (i.joinable === false ? ['Up - not joinable yet', 'warn'] : ['Online', 'ok']) : ['Booting', 'warn'];
 }
-async function refresh() {
-  let st;
-  try { st = await api('/api/status'); } catch { return; }
-  if (!st.configured) return setupView();
-  const n = st.node;
-  $('dName').textContent = n.name || 'Your server';
-  $('dNode').textContent = n.nodeId || '-';
-  $('dEdition').textContent = n.edition || '-';
-  $('dRegion').textContent = n.regionName ? `${n.regionName} (${n.region})` : (n.region || '-');
-  $('dIp').textContent = n.publicIp || '-';
-  $('dKit').textContent = n.kitVersion || '-';
+const reviewBadge = s => /approved|live|active|private/i.test(s) ? 'ok' : /pending|review|waiting/i.test(s) ? 'warn' : /denied|blocked|removed/i.test(s) ? 'bad' : '';
+
+// ---- Dashboard ------------------------------------------------------------------------------------
+async function drawDashboard(quiet) {
+  try { await loadStatus(); } catch (e) { if (!quiet) $('#main').innerHTML = emptyState("Can't reach the server", esc(e.message), 'cloud'); return; }
+  if (!st.configured) return drawSetup(quiet);
+  const n = st.node, y = st.system, node = await loadNode();
+  const inst = st.instances, on = inst.filter(i => i.modeOn), up = inst.filter(i => i.running && i.heartbeat && i.joinable !== false);
+  const players = inst.reduce((a, i) => a + (i.players || 0) + (i.spare?.players || 0), 0);
+  const status = node?.node?.status || (node?.error ? 'backend unreachable' : '-');
+  const newer = node?.latestServerVersion && node.latestServerVersion !== node.localVersion;
   const sup = st.supervisor;
-  $('dSup').textContent = sup.state + (sup.upSec ? ` (${fmtUp(sup.upSec)})` : '') +
-    (sup.pendingRestart ? ' - restarts when all servers are empty (supervisor update)' : '');
-  $('bSupStart').classList.toggle('hidden', sup.state !== 'stopped');
-  $('bSupStop').classList.toggle('hidden', sup.state === 'stopped');
-  const pairs = st.pairs || { available: false, reason: 'not supported by this image', modes: [] };
-  lastPairs = pairs;
-  const rows = st.instances.map(i => {
-    const [label, cls] = stateOf(i);
-    const mem = i.rssMb == null ? '-' : `${(i.rssMb / 1024).toFixed(2)} GB${i.swapMb ? ` (+${(i.swapMb / 1024).toFixed(1)} zram)` : ''}`;
-    return `<tr>
-      <td><b>${esc(i.label)}</b><div class="muted">port ${i.port}${i.pair ? ` - Zero Wait: server ${esc(i.pair.active)} active, ${esc(i.pair.waiting)} ${esc(i.pair.waitingState)}` : ''}${i.spare ? ` - Zero Wait spare: port ${i.spare.port}, ${esc(i.spare.state)}, ${i.spare.players} player(s)` : ''}</div></td>
-      <td><label class="switch"><input type="checkbox" data-mode="${i.mode}" ${i.modeOn ? 'checked' : ''}></label></td>
-      <td><label class="switch"><input type="checkbox" data-pair="${i.mode}" ${pairs.modes.includes(i.mode) ? 'checked' : ''}${!pairs.available ? ` disabled title="${esc('Zero Wait cannot run here: ' + pairs.reason)}"` : pairs.kind === 'spare' && i.mode === 'playground' ? ' disabled title="Playground has no matches to wait between"' : ''}></label></td>
-      <td><span class="${cls}"><b>${label}</b></span></td>
-      <td>${(i.players ?? 0) + (i.spare?.players ?? 0)}</td>
-      <td class="hide-sm">${fmtUp(i.uptimeSec)}</td>
-      <td class="hide-sm">${mem}</td>
-      <td class="hide-sm">${i.restarts} / ${i.crashes}</td>
-      <td><div class="row">
-        <button data-act="restart" data-id="${i.id}">Restart</button>
-        ${i.pair ? '' : i.running ? `<button data-act="stop" data-id="${i.id}">Stop</button>` : `<button data-act="start" data-id="${i.id}">Start</button>`}
-        <button data-set="${i.mode}" title="Settings">Settings</button>
-      </div></td></tr>`;
+  $('#main').innerHTML = `${pageHead(n.name || 'Your server', `${esc(n.edition === 'private' ? 'Private server' : 'Community server')} · ${esc(n.regionName || n.region || '')} · ${esc(n.publicIp || '')}`,
+      can('servers.restart') ? `<button class="btn" id="rall">${ic('restart')} Restart all modes</button>` : '')}
+    <div class="kpis">
+      <div class="kpi"><div class="k-top"><span class="k-ic ok">${ic('servers')}</span>Modes online</div><b>${up.length} <small>/ ${on.length}</small></b>
+        <div class="bar" aria-hidden="true"><i style="width:${on.length ? Math.round(up.length / on.length * 100) : 0}%"></i></div></div>
+      <div class="kpi"><div class="k-top"><span class="k-ic">${ic('users')}</span>Players</div><b>${players}</b><span class="k-sub">on this server now</span></div>
+      <div class="kpi"><div class="k-top"><span class="k-ic">${ic('activity')}</span>Memory available</div><b>${gb(y.memAvailMb)}</b><span class="k-sub">of ${gb(y.memTotalMb)} · load ${esc((y.load || []).join(' / '))}</span></div>
+      <div class="kpi click" data-go="updates" tabindex="0" role="button"><div class="k-top"><span class="k-ic ${newer ? 'warn' : 'ok'}">${ic('cloud')}</span>Server kit</div>
+        <b>${esc(n.kitVersion || '-')}</b><span class="k-sub">${newer ? `${esc(node.latestServerVersion)} available` : 'Up to date'}</span></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><div class="card-h"><div class="grow"><h2>This server</h2><p>Its registration with rVclient.</p></div><span class="badge ${reviewBadge(status)}">${esc(status)}</span></div>
+        <div class="card-b"><div class="kv">
+          <div><small>Node</small><b class="mono">${esc(n.nodeId || '-')}</b></div><div><small>Kind</small><b>${esc(n.edition || '-')}</b></div>
+          <div><small>Region</small><b>${esc(n.regionName ? `${n.regionName} (${n.region})` : (n.region || '-'))}</b></div><div><small>Address</small><b class="mono">${esc(n.publicIp || '-')}</b></div>
+          <div><small>All servers</small><b>${esc(sup.state)}${sup.upSec ? ` · ${fmtUp(sup.upSec)}` : ''}</b></div><div><small>Disk free</small><b>${y.disk ? `${y.disk.freeGb} of ${y.disk.totalGb} GB` : '-'}</b></div>
+        </div>${node?.node?.reason || node?.node?.statusReason ? `<div class="alert warn" style="margin:14px 0 0">${ic('info')}<span>${esc(node.node.reason || node.node.statusReason)}</span></div>` : ''}
+        ${sup.pendingRestart ? `<p class="small dim" style="margin:12px 0 0">All servers restart once they're empty (a supervisor update).</p>` : ''}
+        ${can('servers.restart') ? `<div class="srv-acts" style="margin-top:14px">${sup.state === 'stopped' ? `<button class="btn sm primary" data-sup="start">${ic('play')} Start all servers</button>`
+          : `<button class="btn sm" data-sup="restart">${ic('restart')} Restart supervisor</button><button class="btn sm danger" data-sup="stop">${ic('power')} Stop all servers</button>`}</div>` : ''}</div></div>
+      <div class="card"><div class="card-h"><div class="grow"><h2>Modes</h2><p>Each mode is its own game server.</p></div><button class="btn sm" data-go="servers">${ic('servers')} Manage</button></div>
+        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Mode</th><th>State</th><th>Players</th><th>Up</th></tr></thead><tbody>
+        ${inst.map(i => { const [t, c] = stateOf(i); return `<tr><td><b>${esc(i.label)}</b><span class="sub">port ${i.port}</span></td>
+          <td><span class="state"><span class="dot ${c}"></span> ${esc(t)}</span></td><td class="num">${(i.players ?? 0) + (i.spare?.players ?? 0)}</td><td>${fmtUp(i.uptimeSec)}</td></tr>`; }).join('')
+          || `<tr><td colspan="4" class="dim">${esc(st.supError || 'No servers running.')}</td></tr>`}</tbody></table></div></div>
+    </div>`;
+  const ra = $('#rall'); if (ra) ra.onclick = async () => { if (await dialog({ title: 'Restart every running mode?', message: 'Players on them are disconnected.', danger: true, confirm: 'Restart all', icon: 'restart' })) act(() => post('/api/restart-all'), 'Restarting all modes'); };
+  document.querySelectorAll('[data-sup]').forEach(b => b.onclick = async () => {
+    const a = b.dataset.sup;
+    if (a !== 'start' && !await dialog({ title: a === 'stop' ? 'Stop all game servers?' : 'Restart the supervisor?', danger: a === 'stop', icon: a === 'stop' ? 'power' : 'restart',
+      message: a === 'stop' ? 'They stay down until you start them again. Players are disconnected.' : 'Every game server restarts (needed after some kit updates). Players are disconnected.', confirm: a === 'stop' ? 'Stop all' : 'Restart' })) return;
+    act(() => post(`/api/supervisor/${a}`), a === 'start' ? 'Starting all servers' : a === 'stop' ? 'Stopping all servers' : 'Restarting the supervisor');
   });
-  $('tModes').innerHTML = rows.join('') || `<tr><td colspan="9" class="muted">${esc(st.supError || 'Supervisor not running.')}</td></tr>`;
-  const y = st.system;
-  $('yMem').textContent = y.memAvailMb ? `${(y.memAvailMb / 1024).toFixed(1)} of ${(y.memTotalMb / 1024).toFixed(1)} GB` : '-';
-  $('ySwap').textContent = y.swapTotalMb ? `${((y.swapTotalMb - y.swapFreeMb) / 1024).toFixed(1)} of ${(y.swapTotalMb / 1024).toFixed(1)} GB` : 'none';
-  $('yLoad').textContent = `${y.load.join(' / ')} (${y.cpus} CPUs)`;
-  $('yDisk').textContent = y.disk ? `${y.disk.freeGb} of ${y.disk.totalGb} GB` : '-';
-  if ($('lWhich').options.length === 0) {
-    $('lWhich').innerHTML = `<option value="supervisor">Supervisor</option><option value="setup">Setup</option>` +
-      st.instances.map(i => `<option value="${i.id}">Game: ${esc(i.label)}</option>`).join('');
-  }
 }
-async function loadNode() {
-  try {
-    const r = await api('/api/node');
-    const node = r.node || {};
-    const status = node.status || 'unknown';
-    $('dReview').textContent = status;
-    $('dReview').className = 'chip ' + (/approved|live|active/i.test(status) ? 'up' : /pending|review|waiting/i.test(status) ? 'booting' : /denied|blocked|removed/i.test(status) ? 'down' : '');
-    const parts = [];
-    if (node.reason || node.statusReason) parts.push(`Reason: ${node.reason || node.statusReason}`);
-    if (r.latestServerVersion && r.latestServerVersion !== r.localVersion) parts.push(`Newer server kit available: ${r.latestServerVersion}`);
-    if (r.update?.state) parts.push(`Update: ${r.update.state}${r.update.message ? ' - ' + r.update.message : ''}`);
-    $('dReason').textContent = parts.join('  ·  ');
-  } catch (e) { $('dReview').textContent = 'backend unreachable'; $('dReview').className = 'chip down'; }
-}
-async function loadLog() {
-  try { const r = await api(`/api/logs?which=${encodeURIComponent($('lWhich').value || 'supervisor')}&lines=300`);
-    const pre = $('lText'); pre.textContent = r.text || '(empty)'; pre.scrollTop = pre.scrollHeight; } catch {}
-}
-$('lRefresh').onclick = loadLog;
-$('lWhich').onchange = loadLog;
-
 async function act(fn, okText) {
-  msg('mDash', '');
-  try { const r = await fn(); msg('mDash', r?.message || okText, true); setTimeout(refresh, 800); }
-  catch (err) { msg('mDash', err.message); }
+  try { const r = await fn(); toast(r?.message || okText); setTimeout(() => show(), 800); } catch (e) { toast(e.message, true); }
 }
-$('tModes').onclick = e => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  if (b.dataset.act) {
-    if (b.dataset.act !== 'start' && !confirm(`${b.dataset.act} ${b.dataset.id}? Players on it will be disconnected.`)) return;
-    act(() => post(`/api/instances/${b.dataset.id}/${b.dataset.act}`), `${b.dataset.act} sent to ${b.dataset.id}.`);
-  }
-  if (b.dataset.set) openSettings(b.dataset.set);
-};
-$('tModes').onchange = e => {
-  const c = e.target;
-  if (c.dataset.pair) {
-    const spare = (lastPairs || {}).kind === 'spare';
-    const q = c.checked ? (spare ? `Switch Zero Wait on for ${c.dataset.pair}? A second server of the mode starts on the mode's port + ${lastPairs.portOffset} and takes the next players whenever the first one is busy (needs memory for one more server, and that port open to players).`
-        : `Switch Zero Wait on for ${c.dataset.pair}? Its server finishes its current match, then a second server keeps the next match ready (needs memory for one more server).`)
-      : (spare ? `Switch Zero Wait off for ${c.dataset.pair}? Its second server closes after its current match.`
-        : `Switch Zero Wait off for ${c.dataset.pair}? It runs as a single server again at once (players on it are disconnected).`);
-    if (!confirm(q)) { c.checked = !c.checked; return; }
-    return act(() => post('/api/pairs', { mode: c.dataset.pair, on: c.checked }), `${c.dataset.pair}: Zero Wait ${c.checked ? 'on' : 'off'}.`);
-  }
-  if (!c.dataset.mode) return;
-  act(() => post('/api/modes', { mode: c.dataset.mode, on: c.checked }), `Mode ${c.dataset.mode} switched ${c.checked ? 'on' : 'off'}.`);
-};
-$('bUpdate').onclick = () => confirm('Check for and install the latest server kit? Servers restart one by one once empty.') &&
-  act(() => post('/api/node/update'), 'Update started.');
-$('bRollback').onclick = () => confirm('Roll back to the previous server kit?') && act(() => post('/api/node/rollback'), 'Rollback started.');
-$('bRestartAll').onclick = () => confirm('Restart every running mode? Players will be disconnected.') && act(() => post('/api/restart-all'), 'Restarting all modes.');
-$('bSupStop').onclick = () => confirm('Stop all game servers? They stay down until you start them again.') && act(() => post('/api/supervisor/stop'), 'Stopping all servers.');
-$('bSupStart').onclick = () => act(() => post('/api/supervisor/start'), 'Starting all servers.');
-$('bSupRestart').onclick = () => confirm('Restart the supervisor? This restarts every game server (needed after some kit updates).') &&
-  act(() => post('/api/supervisor/restart'), 'Restarting the supervisor.');
 
-// ---- settings dialog ----
+// ---- Servers ---------------------------------------------------------------------------------------
+async function drawServers(quiet) {
+  try { await loadStatus(); } catch (e) { if (!quiet) $('#main').innerHTML = emptyState("Can't reach the server", esc(e.message), 'cloud'); return; }
+  if (!st.configured) return drawSetup(quiet);
+  const pairs = st.pairs || { available: false, reason: 'not supported here', modes: [] };
+  $('#main').innerHTML = `${pageHead('Servers', 'One game server per mode. Switching a mode off stops an empty server at once; one with players closes after its match. Settings apply at the next restart (battle royale modes restart after every match).')}
+    <div class="srv-grid">${st.instances.map(i => {
+      const [t, c] = stateOf(i);
+      const zw = pairs.modes.includes(i.mode), zwOk = pairs.available && !(pairs.kind === 'spare' && i.mode === 'playground');
+      return `<article class="srv">
+        <div class="srv-top"><span class="dot ${c}"></span><b>${esc(i.label)}</b><span class="badge outline">port ${i.port}</span><span class="grow"></span><span class="small dim">${esc(t)}</span></div>
+        <div class="srv-stats"><div><small>Players</small><b>${(i.players ?? 0) + (i.spare?.players ?? 0)}</b></div><div><small>Up</small><b>${fmtUp(i.uptimeSec)}</b></div>
+          <div><small>Memory</small><b>${i.rssMb == null ? '-' : gb(i.rssMb)}</b></div><div><small>Restarts / crashes</small><b>${i.restarts} / <span class="${i.crashes ? 'off-t' : ''}">${i.crashes}</span></b></div></div>
+        ${i.pair ? `<div class="small dim">Zero Wait: server ${esc(i.pair.active)} active, ${esc(i.pair.waiting)} ${esc(i.pair.waitingState)}</div>` : ''}
+        ${i.spare ? `<div class="small dim">Zero Wait spare: port ${i.spare.port}, ${esc(i.spare.state)}, ${i.spare.players} player(s)</div>` : ''}
+        <div class="srv-switches">
+          <label>${can('servers.mode') ? `<button class="switch ${i.modeOn ? 'on' : ''}" role="switch" aria-checked="${i.modeOn}" data-mode="${i.mode}" data-on="${i.modeOn ? '0' : '1'}" aria-label="${esc(i.label)} on or off"></button>` : `<span class="badge ${i.modeOn ? 'ok' : ''}">${i.modeOn ? 'On' : 'Off'}</span>`} Mode on</label>
+          <label title="${esc(zwOk ? 'Zero Wait: the next match is ready the moment one ends (memory for one more server of the mode, and its port + 100 open to players)' : 'Zero Wait cannot run here: ' + (i.mode === 'playground' ? 'Playground has no matches to wait between' : pairs.reason))}">
+            ${can('servers.mode') && zwOk ? `<button class="switch ${zw ? 'on' : ''}" role="switch" aria-checked="${zw}" data-pair="${i.mode}" data-on="${zw ? '0' : '1'}" aria-label="Zero Wait for ${esc(i.label)}"></button>` : `<span class="badge">${zw ? 'On' : 'Off'}</span>`} Zero Wait</label>
+        </div>
+        <div class="srv-acts">
+          ${can('servers.restart') ? `<button class="btn sm" data-act="restart" data-id="${i.id}">${ic('restart')} Restart</button>
+            ${i.pair ? '' : i.running ? `<button class="btn sm" data-act="stop" data-id="${i.id}">${ic('power')} Stop</button>` : `<button class="btn sm primary" data-act="start" data-id="${i.id}">${ic('play')} Start</button>`}` : ''}
+          <button class="btn sm" data-set="${i.mode}">${ic('gear')} Settings</button>
+          ${can('logs') ? `<button class="btn sm ghost" data-log="${i.id}">${ic('doc')} Log</button>` : ''}
+        </div></article>`; }).join('') || emptyState('No servers', esc(st.supError || 'The supervisor is not running.'), 'servers')}</div>`;
+  document.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
+    const a = b.dataset.act, id = b.dataset.id;
+    if (a !== 'start' && !await dialog({ title: `${a === 'stop' ? 'Stop' : 'Restart'} ${id}?`, message: 'Players on it are disconnected.', danger: true, confirm: a === 'stop' ? 'Stop' : 'Restart', icon: a === 'stop' ? 'power' : 'restart' })) return;
+    act(() => post(`/api/instances/${id}/${a}`), `${a} sent to ${id}`);
+  });
+  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => act(() => post('/api/modes', { mode: b.dataset.mode, on: b.dataset.on === '1' }), `${b.dataset.mode} switched ${b.dataset.on === '1' ? 'on' : 'off'}`));
+  document.querySelectorAll('[data-pair]').forEach(b => b.onclick = async () => {
+    const on = b.dataset.on === '1', spare = pairs.kind === 'spare', m = b.dataset.pair;
+    const q = on ? (spare ? `A second server of ${m} starts on the mode's port + ${pairs.portOffset} and takes the next players whenever the first one is busy (memory for one more server, and that port open to players).`
+        : `Its server finishes its current match, then a second server keeps the next match ready (memory for one more server).`)
+      : (spare ? 'Its second server closes after its current match.' : 'It runs as a single server again at once (players on it are disconnected).');
+    if (await dialog({ title: `Zero Wait ${on ? 'on' : 'off'} for ${m}?`, message: q, confirm: on ? 'Switch on' : 'Switch off', icon: 'clock' }))
+      act(() => post('/api/pairs', { mode: m, on }), `${m}: Zero Wait ${on ? 'on' : 'off'}`);
+  });
+  document.querySelectorAll('[data-set]').forEach(b => b.onclick = () => openSettings(b.dataset.set));
+  document.querySelectorAll('[data-log]').forEach(b => b.onclick = () => { logWhich = b.dataset.log; go('logs'); });
+}
 async function openSettings(mode) {
-  settingsMode = mode; msg('mSt', '');
-  try {
-    const r = await api(`/api/settings/${mode}`);
-    $('stTitle').textContent = `${r.label} settings`;
-    $('stFields').innerHTML = r.settings.map(s => `<label for="st_${esc(s.key)}">${esc(s.label)}</label>
-      ${s.type === 'bool'
-        ? `<select id="st_${esc(s.key)}" data-key="${esc(s.key)}">${s.unset ? '<option value="" selected>(server default)</option>' : ''}
-             <option value="true"${s.value === 'true' ? ' selected' : ''}>on</option><option value="false"${s.value === 'false' ? ' selected' : ''}>off</option></select>`
-        : `<input id="st_${esc(s.key)}" data-key="${esc(s.key)}" value="${esc(s.value)}"${s.unset ? ' placeholder="server default"' : ''} ${s.type === 'int' ? `type="number" min="${s.min}" max="${s.max}"` : ''}>`}
-      ${s.help ? `<small class="muted st-help">${esc(s.help)}</small>` : ''}`).join('')
-      || '<p class="muted">No editable settings in this config.</p>';
-    $('stRestart').checked = false;
-    $('dlgSettings').showModal();
-  } catch (err) { msg('mDash', err.message); }
-}
-$('fSettings').onsubmit = async e => {
-  if (e.submitter?.value !== 'save') return;
-  e.preventDefault();
+  let r; try { r = await get(`/api/settings/${mode}`); } catch (e) { return toast(e.message, true); }
+  const edit = can('servers.settings');
+  const fields = r.settings.map(s => `<label class="field"><span>${esc(s.label)}</span>
+      ${s.type === 'bool' ? `<select data-key="${esc(s.key)}" ${edit ? '' : 'disabled'}>${s.unset ? '<option value="" selected>(server default)</option>' : ''}
+        <option value="true"${s.value === 'true' ? ' selected' : ''}>on</option><option value="false"${s.value === 'false' ? ' selected' : ''}>off</option></select>`
+      : `<input data-key="${esc(s.key)}" value="${esc(s.value)}"${s.unset ? ' placeholder="server default"' : ''} ${s.type === 'int' ? `type="number" min="${s.min}" max="${s.max}"` : ''} ${edit ? '' : 'disabled'}>`}
+      ${s.help ? `<span class="hint">${esc(s.help)}</span>` : ''}</label>`).join('') || '<p class="dim">No editable settings in this config.</p>';
+  const back = await dialog({ title: `${r.label} settings`, icon: 'gear', confirm: edit ? 'Save' : 'Close', cancel: edit ? 'Cancel' : '',
+    html: `<div style="max-height:55vh;overflow:auto">${fields}</div>${edit ? `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="strs"> Restart this server now (ends a match in progress)</label>` : ''}` });
+  if (!back || !edit) return;
   const values = {};
-  $('stFields').querySelectorAll('[data-key]').forEach(i => values[i.dataset.key] = i.value);
-  try {
-    const r = await post(`/api/settings/${settingsMode}`, { values, restart: $('stRestart').checked });
-    $('dlgSettings').close(); msg('mDash', r.message, true); setTimeout(refresh, 800);
-  } catch (err) { msg('mSt', err.message); }
-};
+  back.querySelectorAll('[data-key]').forEach(i => values[i.dataset.key] = i.value);
+  act(() => post(`/api/settings/${mode}`, { values, restart: !!back.querySelector('#strs')?.checked }), 'Settings saved');
+}
 
-start();
+// ---- Updates ----------------------------------------------------------------------------------------
+async function drawUpdates() {
+  const r = await loadNode(true);
+  const newer = r.latestServerVersion && r.latestServerVersion !== r.localVersion;
+  $('#main').innerHTML = `${pageHead('Updates', 'The server kit (the game server files from rVclient). New kits install by themselves once the servers are empty; you can also do it now.')}
+    <div class="card"><div class="card-b">${r.error ? `<div class="alert bad">${ic('warn')}<span>${esc(r.error)}</span></div>` : `<div class="kv">
+      <div><small>Installed</small><b>${esc(r.localVersion || '-')}</b></div><div><small>Newest</small><b>${esc(r.latestServerVersion || '-')}</b></div>
+      <div><small>Status</small><b>${newer ? `<span class="badge warn">Update available</span>` : '<span class="badge ok">Up to date</span>'}</b></div>
+      ${r.update?.state ? `<div><small>Last update</small><b>${esc(r.update.state)}${r.update.message ? ' - ' + esc(r.update.message) : ''}</b></div>` : ''}</div>`}
+      ${can('updates') ? `<div class="srv-acts" style="margin-top:16px"><button class="btn primary" id="upd">${ic('play')} Install the newest kit</button>
+        <button class="btn" id="rb">${ic('restart')} Roll back to the previous kit</button></div>` : ''}</div></div>`;
+  const u = $('#upd'); if (u) u.onclick = async () => { if (await dialog({ title: 'Install the newest server kit?', message: 'Servers restart one by one once they are empty.', confirm: 'Install', icon: 'cloud' })) act(() => post('/api/node/update'), 'Update started'); };
+  const b = $('#rb'); if (b) b.onclick = async () => { if (await dialog({ title: 'Roll back to the previous server kit?', danger: true, confirm: 'Roll back', icon: 'restart' })) act(() => post('/api/node/rollback'), 'Rollback started'); };
+}
+
+// ---- Logs -----------------------------------------------------------------------------------------
+let logWhich = 'supervisor';
+async function drawLogs() {
+  if (!st) { try { await loadStatus(); } catch { /* list stays short */ } }
+  const opts = [['supervisor', 'Supervisor'], ['setup', 'Setup'], ...(st?.instances || []).map(i => [i.id, `Game: ${i.label}`])];
+  $('#main').innerHTML = `${pageHead('Logs', 'The newest lines first loaded at the bottom.', `<select id="lw" aria-label="Which log">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === logWhich ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <button class="btn" id="lr">${ic('restart')} Refresh</button>`)}<div class="card"><div class="card-b"><pre class="log" id="lt">Loading...</pre></div></div>`;
+  const load = async () => { try { const r = await get(`/api/logs?which=${encodeURIComponent(logWhich)}&lines=400`); const p = $('#lt'); p.textContent = r.text || '(empty)'; p.scrollTop = p.scrollHeight; } catch (e) { $('#lt').textContent = e.message; } };
+  $('#lw').onchange = () => { logWhich = $('#lw').value; load(); };
+  $('#lr').onclick = load;
+  load();
+}
+
+// ---- Team & Roles (owner) --------------------------------------------------------------------------
+let teamTab = 'members';
+async function drawTeam() {
+  let t; try { t = await get('/api/team'); } catch (e) { return; }
+  const roleOpts = sel => t.roles.filter(r => r.id !== 'owner').map(r => `<option value="${esc(r.id)}" ${r.id === sel ? 'selected' : ''}>${esc(r.name)}${r.builtin ? '' : ' (custom)'}</option>`).join('');
+  const chips = list => list.map(p => `<span class="badge outline">${esc(permInfo(p)?.label || p)}</span>`).join(' ') || '<span class="dim">nothing</span>';
+  const members = `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Member</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
+    ${t.members.map(m => `<tr><td><b>${esc(m.name)}</b>${m.mustChange ? ' <span class="badge warn" title="Has not chosen their own password yet">starting password</span>' : ''}</td>
+      <td data-label="Role">${m.role === 'owner' ? '<span class="badge accent">Owner</span>' : `<select data-role="${esc(m.name)}">${roleOpts(m.role)}</select>`}</td>
+      <td class="small" data-label="Added">${esc(when(m.createdAt))}${m.createdBy ? `<span class="sub">by ${esc(m.createdBy)}</span>` : ''}</td>
+      <td class="acts" data-label="">${m.role === 'owner' ? '' : `<button class="btn sm" data-reset="${esc(m.name)}">${ic('restart')} New password</button><button class="btn sm danger" data-rm="${esc(m.name)}">${ic('trash')} Remove</button>`}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  const roles = `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Role</th><th>Permissions</th><th>Members</th><th></th></tr></thead><tbody>
+    ${t.roles.map(r => `<tr><td><b>${esc(r.name)}</b><span class="sub">${r.builtin ? 'Built-in' : 'Custom'}</span></td>
+      <td data-label="Permissions">${r.id === 'owner' ? '<span class="badge accent">Everything, plus Team &amp; Roles</span>' : chips(r.perms)}</td><td class="num" data-label="Members">${r.members}</td>
+      <td class="acts" data-label="">${r.builtin ? `<button class="btn sm" data-dup="${esc(r.id)}">${ic('copy')} Copy as new</button>` : `<button class="btn sm" data-edit="${esc(r.id)}">${ic('gear')} Edit</button><button class="btn sm danger" data-del="${esc(r.id)}" ${r.members ? 'disabled title="Still assigned"' : ''}>${ic('trash')} Delete</button>`}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  $('#main').innerHTML = `${pageHead('Team & Roles', 'Who can use this panel and what each role may do. Every action is checked by the server and written to the audit log.',
+      teamTab === 'members' ? `<button class="btn primary" id="addm">${ic('plus')} Add member</button>` : `<button class="btn primary" id="newr">${ic('plus')} New role</button>`)}
+    <div class="card"><div class="card-h" style="padding-bottom:12px"><div class="seg" role="tablist">
+      <button role="tab" class="${teamTab === 'members' ? 'on' : ''}" data-tt="members">Members <span class="n">${t.members.length}</span></button>
+      <button role="tab" class="${teamTab === 'roles' ? 'on' : ''}" data-tt="roles">Roles <span class="n">${t.roles.length}</span></button></div>
+      <p class="grow" style="margin:0">${teamTab === 'members' ? 'New members get a starting password to pass on privately; they choose their own at their first sign-in.' : 'Built-in roles are fixed; custom roles get exactly what you tick.'}</p></div>
+      ${teamTab === 'members' ? members : roles}</div>`;
+  document.querySelectorAll('[data-tt]').forEach(b => b.onclick = () => { teamTab = b.dataset.tt; drawTeam(); });
+  const showPassword = (name, pw, title) => dialog({ title, icon: 'check', confirm: 'Copy password', cancel: 'Close',
+    html: `<p>Give <b>${esc(name)}</b> this starting password privately. They sign in with it once, then choose their own. It is not shown again.</p><div class="once">${esc(pw)}</div>` })
+    .then(ok => ok && navigator.clipboard?.writeText(pw).then(() => toast('Copied'), () => toast('Select it and copy it', true)));
+  const addm = $('#addm'); if (addm) addm.onclick = async () => {
+    const back = await dialog({ title: 'Add a member', icon: 'users', confirm: 'Add member',
+      html: `<label class="field"><span>User name</span><input id="an" maxlength="32" placeholder="e.g. alex"></label><label class="field"><span>Role</span><select id="ar">${roleOpts('moderator')}</select></label>` });
+    if (!back) return;
+    try { const r = await post('/api/team/add', { name: back.querySelector('#an').value.trim(), role: back.querySelector('#ar').value }); await showPassword(r.name, r.password, `${r.name} added`); drawTeam(); }
+    catch (e) { toast(e.message, true); }
+  };
+  document.querySelectorAll('[data-role]').forEach(s => s.onchange = async () => {
+    try { await post('/api/team/role', { name: s.dataset.role, role: s.value }); toast('Role changed'); } catch (e) { toast(e.message, true); }
+    drawTeam();
+  });
+  document.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
+    if (!await dialog({ title: `New starting password for ${b.dataset.reset}?`, message: 'Their current password stops working and they are signed out.', confirm: 'Make new password', icon: 'restart' })) return;
+    try { const r = await post('/api/team/reset', { name: b.dataset.reset }); await showPassword(r.name, r.password, 'New starting password'); drawTeam(); } catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
+    if (!await dialog({ title: `Remove ${b.dataset.rm}?`, message: 'They lose access to this panel at once.', danger: true, confirm: 'Remove', icon: 'trash' })) return;
+    try { await post('/api/team/remove', { name: b.dataset.rm }); toast('Removed'); drawTeam(); } catch (e) { toast(e.message, true); }
+  });
+  const roleEditor = async role => {
+    const back = await dialog({ title: role?.id ? 'Edit role' : 'New role', icon: 'shield', confirm: role?.id ? 'Save role' : 'Create role',
+      html: `<label class="field"><span>Role name</span><input id="rn" maxlength="40" value="${esc(role?.name || '')}" placeholder="e.g. Helper"></label>
+        <div style="max-height:46vh;overflow:auto;margin-top:12px;border:1px solid var(--border);border-radius:var(--r)">${perms.map(p => `<label style="display:flex;gap:12px;align-items:flex-start;padding:9px 14px;cursor:pointer">
+          <input type="checkbox" data-perm="${esc(p.id)}" ${role?.perms?.includes(p.id) ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px;flex:none">
+          <span><b style="display:block;font-size:13.5px">${esc(p.label)}</b><span class="dim small">${esc(p.desc)}</span></span></label>`).join('')}</div>` });
+    if (!back) return;
+    try { await post('/api/team/role-save', { id: role?.id || '', name: back.querySelector('#rn').value, perms: [...back.querySelectorAll('[data-perm]:checked')].map(c => c.dataset.perm) }); toast('Role saved'); drawTeam(); }
+    catch (e) { toast(e.message, true); }
+  };
+  const newr = $('#newr'); if (newr) newr.onclick = () => roleEditor(null);
+  document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => roleEditor(t.roles.find(r => r.id === b.dataset.edit)));
+  document.querySelectorAll('[data-dup]').forEach(b => b.onclick = () => { const r = t.roles.find(x => x.id === b.dataset.dup); roleEditor({ name: r.name + ' (copy)', perms: r.perms }); });
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!await dialog({ title: 'Delete this role?', danger: true, confirm: 'Delete', icon: 'trash' })) return;
+    try { await post('/api/team/role-delete', { id: b.dataset.del }); toast('Role deleted'); drawTeam(); } catch (e) { toast(e.message, true); }
+  });
+}
+
+// ---- Audit Log -----------------------------------------------------------------------------------
+async function drawAudit() {
+  let r; try { r = await get('/api/audit'); } catch { return; }
+  $('#main').innerHTML = `${pageHead('Audit Log', 'Who did what on this panel, and every sign-in (newest first).')}
+    <div class="card">${r.entries.length ? `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th><th>From</th></tr></thead><tbody>
+      ${r.entries.map(e => `<tr><td class="small">${esc(when(e.at))}</td><td data-label="Who"><b>${esc(e.user)}</b></td>
+        <td data-label="What"><span class="${/failed/.test(e.action) ? 'off-t' : ''}">${esc(e.action)}</span>${e.target ? ` <span class="badge outline">${esc(e.target)}</span>` : ''}</td>
+        <td class="small" data-label="Details">${esc(e.detail || '')}</td><td class="small mono" data-label="From">${esc(e.ip || '')}</td></tr>`).join('')}
+      </tbody></table></div>` : emptyState('Nothing yet', 'Actions and sign-ins show up here.', 'shield')}</div>`;
+}
+
+// ---- My account ----------------------------------------------------------------------------------
+function drawAccount() {
+  $('#main').innerHTML = `${pageHead('My account', `Signed in as <b>${esc(me.name)}</b> (${esc(me.roleName || me.role)}).`)}
+    <div class="card" style="max-width:520px"><div class="card-h"><div class="grow"><h2>Change password</h2><p>Your other sign-ins end when you change it.</p></div></div>
+      <div class="card-b">${passwordForm('fmy')}</div></div>`;
+  $('#fmy').onsubmit = e => { e.preventDefault(); submitPassword(() => drawAccount()); };
+}
+
+// ---- First-time setup (while the server isn't set up yet) ------------------------------------------------
+let setupFilled = false;
+async function drawSetup(quiet) {
+  let s; try { s = await get('/api/setup'); } catch { return; }
+  if (quiet && $('#sform')) {   // refresh: only the progress part
+    $('#slog').textContent = s.log.join('\n') || 'Waiting for setup to start.';
+    $('#sform').classList.toggle('hidden', s.running); $('#sbusy').classList.toggle('hidden', !s.running);
+    if (s.configured && !s.running) show();
+    return;
+  }
+  const canSetup = can('setup');
+  $('#main').innerHTML = `${pageHead(s.running ? 'Setting up your server' : 'Set up your server', 'Setup copies or unpacks your game files, registers the server with rVclient, downloads the server kit and writes the configs.')}
+    <div id="sbusy" class="alert info ${s.running ? '' : 'hidden'}">${ic('clock')}<span><b>Setup is running</b> (started by the installer or from this page). Nothing to fill in - this page switches to your server when it's done.</span></div>
+    ${canSetup ? `<div class="card ${s.running ? 'hidden' : ''}" id="sform"><div class="card-b"><form id="fsetup">
+      <label class="field"><span>Kind of server</span></label><div class="radio-row">
+        <label><input type="radio" name="ed" value="community" checked> Community (public matchmaking, needs approval)</label>
+        <label><input type="radio" name="ed" value="private"> Private (you and friends)</label></div>
+      <label class="field" id="scom"><span>Your Discord name (so the admins can reach you about approval)</span><input id="scontact" maxlength="60"></label>
+      <label class="field hidden" id="spriv"><span>Setup code (launcher: Server Status &gt; My private servers &gt; Set up a private server; valid 30 minutes)</span><input id="scode" maxlength="40" placeholder="ABCDE-FGH23"></label>
+      <label class="field"><span>Server name</span><input id="sname" maxlength="60" placeholder="e.g. Tokyo Community"></label>
+      <div class="grid2"><label class="field"><span>Address players connect to</span><input id="sip" placeholder="detecting..."></label>
+        <label class="field" id="sregbox"><span>Region</span><select id="sreg"></select></label></div>
+      <label class="field"><span>Modes to run</span></label><p class="small dim" id="sfit" style="margin:0"></p>
+      <div class="modes-pick" id="smodes">${['solo', 'playground', 'duos', 'trios', 'squads'].map(m => `<label><input type="checkbox" value="${m}" ${['solo', 'playground'].includes(m) ? 'checked' : ''}> ${m}</label>`).join('')}</div>
+      <details style="margin-top:14px"><summary class="dim small">Already registered? Use an existing node id and key</summary>
+        <div class="grid2"><label class="field"><span>Node id</span><input id="snid" placeholder="node-..."></label><label class="field"><span>Node key</span><input id="snkey" type="password"></label></div></details>
+      <button class="btn primary" type="submit" style="margin-top:16px">${ic('play')} Start setup</button></form></div></div>` : `<div class="card"><div class="card-b dim">The server owner hasn't set this server up yet.</div></div>`}
+    <div class="card"><div class="card-h"><div class="grow"><h2>Setup progress</h2></div></div><div class="card-b"><pre class="log" id="slog">${esc(s.log.join('\n') || 'Waiting for setup to start.')}</pre></div></div>`;
+  if (!canSetup) return;
+  document.querySelectorAll('input[name=ed]').forEach(r => r.onchange = () => {
+    const priv = document.querySelector('input[name=ed]:checked').value === 'private';
+    $('#spriv').classList.toggle('hidden', !priv); $('#scom').classList.toggle('hidden', priv); $('#sregbox').classList.toggle('hidden', priv);
+  });
+  get('/api/setup/detect').then(d => {
+    if (!$('#sip').value) $('#sip').value = d.publicIp || '';
+    $('#sfit').textContent = d.memMb ? `This machine has ${(d.memMb / 1024).toFixed(1)} GB of RAM: about ${d.fit} mode${d.fit > 1 ? 's' : ''} fit.` : '';
+    if (d.memMb) $('#smodes').querySelectorAll('input').forEach((c, k) => c.checked = k < d.fit);
+    const best = Object.entries(d.pings).filter(([, ms]) => ms != null).sort((a, b) => a[1] - b[1])[0]?.[0];
+    $('#sreg').innerHTML = Object.entries(d.regions).map(([k, n]) => `<option value="${k}" ${k === best ? 'selected' : ''}>${esc(n)} (${k}) ${d.pings[k] == null ? '- no answer' : d.pings[k] + ' ms'}</option>`).join('');
+  }).catch(() => {});
+  $('#fsetup').onsubmit = async e => {
+    e.preventDefault();
+    const edition = document.querySelector('input[name=ed]:checked').value;
+    const modes = [...$('#smodes').querySelectorAll('input:checked')].map(i => i.value);
+    if (!modes.length) return toast('Pick at least one mode', true);
+    try { await post('/api/setup', { edition, setupCode: $('#scode').value, contact: $('#scontact').value, name: $('#sname').value, modes,
+        publicIp: $('#sip').value, region: edition === 'private' ? '' : $('#sreg').value, nodeId: $('#snid').value, nodeKey: $('#snkey').value });
+      toast('Setup started'); drawSetup(); } catch (x) { toast(x.message, true); }
+  };
+}
+
+// ---- start --------------------------------------------------------------------------------------
+async function boot() {
+  let r;
+  try {
+    const res = await fetch('/api/me', { credentials: 'same-origin', headers: { 'x-rv-ui': '1' } });
+    r = await res.json();
+    if (res.status === 401) return renderLogin('', r.upgraded);
+  } catch { return renderLogin("Can't reach the server."); }
+  me = r.me; perms = r.permissions || []; secure = !!r.secure; local = !!r.local;
+  if (me.ownerSetup) return renderOwnerSetup();
+  if (me.mustChange) return renderForcedPassword();
+  shell();
+  const want = location.hash.slice(1);
+  view = VIEWS.some(v => v.id === want) ? want : 'dashboard';
+  show();
+}
+boot();
 </script>
 </body>
 </html>

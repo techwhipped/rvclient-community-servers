@@ -1,15 +1,24 @@
-// Web admin UI: the browser counterpart of the Windows "rV Modes (server)" app.
-// All server operations come from ../ops.mjs, shared with the terminal tool (rv).
+// Box admin panel: the browser counterpart of the Windows "rV Modes (server)" app, in the rVclient admin
+// panel's design. All server operations come from ../ops.mjs, shared with the terminal tool (rv).
+//
+// Safe by default: plain HTTP on 127.0.0.1 only (this machine) - reach it through a Cloudflare Tunnel
+// (README: "Securing the admin panel") or an SSH tunnel (ssh -L 8080:localhost:8080 you@server).
+// RV_WEBUI_PUBLIC=1 also serves it to the network, over HTTPS only (port 8443, self-signed certificate
+// made on first start; the log shows its fingerprint).
 import http from 'node:http';
-import { readFileSync } from 'node:fs';
-import { MODES, readState, isConfigured } from '../lib.mjs';
+import https from 'node:https';
+import { readFileSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { join } from 'node:path';
+import { MODES, readState, isConfigured, STATE_DIR } from '../lib.mjs';
 import { REGIONS, detectPublicIp, measureRegions } from '../setup.mjs';
 import * as ops from '../ops.mjs';
 import * as auth from './auth.mjs';
 
 const PAGE = new URL('./index.html', import.meta.url).pathname;
 const COOKIE = 'rvsess';
-const cookieAttrs = 'HttpOnly; SameSite=Strict; Path=/';
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 function cookies(req) {
     const out = {};
@@ -26,22 +35,62 @@ function readBody(req) {
         req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('invalid JSON')); } });
     });
 }
+// Behind a Cloudflare Tunnel (or another proxy on this machine): the visitor's address and https come
+// in headers - trusted only from this machine, so nobody else can fake them.
+function clientOf(req, tls) {
+    const peer = req.socket.remoteAddress || '';
+    const local = LOOPBACK.has(peer);
+    const ip = (local && (req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0].trim())) || peer;
+    const secure = tls || (local && (/https/i.test(String(req.headers['cf-visitor'] || '')) || req.headers['x-forwarded-proto'] === 'https'));
+    return { ip: String(ip).replace(/^::ffff:/, ''), secure, viaProxy: local && !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']) };
+}
 
-export function startWebUi({ manager, setupJob, startSetup, port = 8080, host = '0.0.0.0', log = console.log }) {
-    const server = http.createServer(async (req, res) => {
+// Which permission each route needs (the backend checks every request; the page only hides buttons).
+function permFor(method, path) {
+    if (method === 'GET' && ['/api/status', '/api/node', '/api/setup'].includes(path)) return 'view';
+    if (method === 'GET' && /^\/api\/settings\//.test(path)) return 'view';
+    if (path === '/api/setup/detect' || (method === 'POST' && path === '/api/setup')) return 'setup';
+    if (path === '/api/logs') return 'logs';
+    if (path === '/api/audit') return 'audit';
+    if (/^\/api\/instances\/[^/]+\/(start|stop|restart)$/.test(path) || path === '/api/restart-all' || /^\/api\/supervisor\//.test(path)) return 'servers.restart';
+    if (path === '/api/modes' || path === '/api/pairs') return 'servers.mode';
+    if (method === 'POST' && /^\/api\/settings\//.test(path)) return 'servers.settings';
+    if (path === '/api/node/update' || path === '/api/node/rollback') return 'updates';
+    if (/^\/api\/team/.test(path)) return 'team';
+    return null;
+}
+const LABEL = Object.fromEntries(auth.PERMISSIONS.map(p => [p.id, p.label]));
+
+// A self-signed certificate for RV_WEBUI_PUBLIC=1 (made once, kept in the data folder).
+function certificate(log) {
+    const keyFile = join(STATE_DIR, 'webui-key.pem'), certFile = join(STATE_DIR, 'webui-cert.pem');
+    if (!existsSync(keyFile) || !existsSync(certFile)) {
+        const r = spawnSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650',
+            '-subj', '/CN=rvserver-admin', '-keyout', keyFile, '-out', certFile], { stdio: 'ignore' });
+        if (r.status !== 0) throw new Error('could not make a certificate (openssl)');
+    }
+    const cert = readFileSync(certFile), key = readFileSync(keyFile);
+    log(`[rv] admin panel certificate fingerprint (check it in your browser): ${new X509Certificate(cert).fingerprint256}`);
+    return { cert, key };
+}
+
+export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = console.log }) {
+    const handler = tls => async (req, res) => {
         const url = new URL(req.url, 'http://x');
-        const ip = req.socket.remoteAddress || '';
+        const { ip, secure } = clientOf(req, tls);
+        const cookieAttrs = `HttpOnly; SameSite=Strict; Path=/${secure ? '; Secure' : ''}`;
         const send = (code, obj, extra = {}) => {
             res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra });
             res.end(JSON.stringify(obj));
         };
-        const fail = (code, msg) => send(code, { success: false, error: msg });
+        const fail = (code, msg, more = {}) => send(code, { success: false, error: msg, ...more });
         try {
             if (url.pathname === '/healthz') return send(200, { ok: true });
             if (url.pathname === '/' && req.method === 'GET') {
                 res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-                    'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
-                    'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:" });
+                    'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
+                    'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+                    ...(secure ? { 'strict-transport-security': 'max-age=31536000' } : {}) });
                 return res.end(readFileSync(PAGE));
             }
             if (!url.pathname.startsWith('/api/')) return fail(404, 'not found');
@@ -50,29 +99,46 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, host = 
             if (req.method !== 'GET' && req.headers['x-rv-ui'] !== '1') return fail(403, 'missing UI header');
 
             if (url.pathname === '/api/login' && req.method === 'POST') {
-                if (auth.rateLimited(ip)) return fail(429, 'Too many tries - wait 10 minutes.');
-                const { password } = await readBody(req);
-                if (!auth.checkPassword(password)) { auth.noteFailure(ip); return fail(401, 'Wrong password.'); }
-                return send(200, { success: true, mustChange: auth.mustChange() },
-                    { 'set-cookie': `${COOKIE}=${auth.createSession()}; ${cookieAttrs}; Max-Age=43200` });
+                const { username, password } = await readBody(req);
+                const r = auth.login(username, password, ip);
+                if (r.error) return fail(r.status || 401, r.error);
+                return send(200, { success: true, mustChange: !!r.mustChange, ownerSetup: !!r.ownerSetup },
+                    { 'set-cookie': `${COOKIE}=${r.token}; ${cookieAttrs}; Max-Age=43200` });
             }
             const token = cookies(req)[COOKIE];
-            if (!auth.validSession(token)) return fail(401, 'Please log in.');
+            const me = auth.sessionUser(token);
+            if (!me) return fail(401, 'Please log in.', { upgraded: auth.upgradedFromSinglePassword() });
+            const by = me.name;
             if (url.pathname === '/api/logout' && req.method === 'POST') {
                 auth.endSession(token);
+                auth.audit({ user: by, action: 'logout', ip });
                 return send(200, { success: true }, { 'set-cookie': `${COOKIE}=; ${cookieAttrs}; Max-Age=0` });
+            }
+            if (url.pathname === '/api/owner-setup' && req.method === 'POST') {
+                const { username, password } = await readBody(req);
+                const r = auth.createOwner(token, String(username || '').trim(), password, ip);
+                if (r.error) return fail(400, r.error);
+                return send(200, { success: true }, { 'set-cookie': `${COOKIE}=${r.token}; ${cookieAttrs}; Max-Age=43200` });
             }
             if (url.pathname === '/api/password' && req.method === 'POST') {
                 const { current, next } = await readBody(req);
-                if (!auth.checkPassword(current)) return fail(400, 'The current password is wrong.');
-                if (typeof next !== 'string' || next.length < 10) return fail(400, 'Use at least 10 characters.');
-                if (next === current) return fail(400, 'Choose a password different from the current one.');
-                auth.setPassword(next);
-                auth.endAllSessions();
-                return send(200, { success: true }, { 'set-cookie': `${COOKIE}=${auth.createSession()}; ${cookieAttrs}; Max-Age=43200` });
+                const r = auth.changePassword(me.key, current, next, ip);
+                if (r.error) return fail(400, r.error);
+                auth.renewSession(token);              // this sign-in stays,
+                auth.endSessionsOf(me.key, token);   // every other sign-in of this person ends
+                return send(200, { success: true });
             }
-            // Until the generated password is replaced, nothing else is allowed.
-            if (auth.mustChange()) return fail(403, 'Choose a new password first.');
+            if (url.pathname === '/api/me') return send(200, { success: true, me: { name: me.name, role: me.role, roleName: me.roleName || me.role,
+                perms: me.perms, mustChange: me.mustChange, ownerSetup: !!me.ownerSetup }, permissions: auth.PERMISSIONS, secure,
+                local: LOOPBACK.has(req.socket.remoteAddress || '') });
+            // Until the one-time / starting password is replaced, nothing else is allowed.
+            if (me.ownerSetup) return fail(403, 'Choose your own user name and password first.', { ownerSetup: true });
+            if (me.mustChange) return fail(403, 'Choose a new password first.', { mustChange: true });
+
+            const need = permFor(req.method, url.pathname);
+            if (need && !me.perms.includes(need) && me.role !== 'owner')
+                return fail(403, need === 'team' ? 'Only the owner can do that.' : `Your role doesn't allow: ${LABEL[need] || need}`, { missing: need });
+            const did = (action, target = '', detail = '') => auth.audit({ user: by, action, target, detail, ip });
 
             const route = `${req.method} ${url.pathname}`;
             if (route === 'GET /api/status') {
@@ -87,28 +153,32 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, host = 
                 });
             }
             if (route === 'GET /api/node') return send(200, await ops.node());
-            if (route === 'POST /api/node/update') return send(200, await ops.update());
-            if (route === 'POST /api/node/rollback') return send(200, await ops.rollback());
+            if (route === 'POST /api/node/update') { did('update server kit'); return send(200, await ops.update()); }
+            if (route === 'POST /api/node/rollback') { did('roll back server kit'); return send(200, await ops.rollback()); }
             const im = url.pathname.match(/^\/api\/instances\/([A-Za-z0-9_-]+)\/(start|stop|restart)$/);
-            if (im && req.method === 'POST') return send(200, await ops.instanceAction(im[1], im[2]));
-            if (route === 'POST /api/restart-all') return send(200, { success: true, restarted: await ops.restartAll() });
+            if (im && req.method === 'POST') { did(im[2] + ' server', im[1]); return send(200, await ops.instanceAction(im[1], im[2])); }
+            if (route === 'POST /api/restart-all') { did('restart all modes'); return send(200, { success: true, restarted: await ops.restartAll() }); }
             if (route === 'POST /api/pairs') {
                 const { mode, on } = await readBody(req);
+                did(`Zero Wait ${on === true ? 'on' : 'off'}`, String(mode));
                 return send(200, { success: true, message: ops.setPair(mode, on === true) });
             }
             if (route === 'POST /api/modes') {
                 const { mode, on } = await readBody(req);
+                did(`mode ${on === true ? 'on' : 'off'}`, String(mode));
                 return send(200, { success: true, message: ops.setMode(mode, on === true) });
             }
             const sm = url.pathname.match(/^\/api\/settings\/([a-z]+)$/);
             if (sm && req.method === 'GET') return send(200, { success: true, ...ops.getSettings(sm[1]) });
             if (sm && req.method === 'POST') {
                 const { values = {}, restart = false } = await readBody(req);
+                did('change settings', sm[1], Object.entries(values).map(([k, v]) => `${k}=${v}`).join(' ').slice(0, 300) + (restart ? ' (restarted)' : ''));
                 return send(200, { success: true, message: await ops.saveSettings(sm[1], values, { restart }) });
             }
             const pm = url.pathname.match(/^\/api\/supervisor\/(start|stop|restart)$/);
             if (pm && req.method === 'POST') {
                 if (!isConfigured()) return fail(400, 'Finish the setup first.');
+                did(`${pm[1]} all servers (supervisor)`);
                 manager[pm[1]]().catch(e => log(`[rv] supervisor ${pm[1]} failed: ${e.message}`));
                 return send(200, { success: true });
             }
@@ -116,27 +186,43 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, host = 
                 const lines = Math.min(2000, Number(url.searchParams.get('lines') || 200));
                 return send(200, { success: true, text: ops.tail(ops.logFile(url.searchParams.get('which') || 'supervisor'), lines) });
             }
+            if (route === 'GET /api/audit') return send(200, { success: true, entries: auth.auditTail(2000) });
+            // ---- team (owner) ----
+            if (route === 'GET /api/team') return send(200, { success: true, ...auth.teamView() });
+            if (req.method === 'POST' && url.pathname.startsWith('/api/team/')) {
+                const b = await readBody(req);
+                const op = url.pathname.slice('/api/team/'.length);
+                const r = op === 'add' ? auth.addMember(by, String(b.name || '').trim(), String(b.role || ''), ip)
+                    : op === 'reset' ? auth.resetMember(by, b.name, ip)
+                    : op === 'role' ? auth.setMemberRole(by, b.name, String(b.role || ''), ip)
+                    : op === 'remove' ? auth.removeMember(by, b.name, ip)
+                    : op === 'role-save' ? auth.saveRole(by, { id: String(b.id || ''), name: b.name, perms: b.perms }, ip)
+                    : op === 'role-delete' ? auth.deleteRole(by, String(b.id || ''), ip)
+                    : { error: 'not found' };
+                if (r.error) return fail(400, r.error);
+                return send(200, { success: true, ...r, ...auth.teamView() });
+            }
             if (route === 'GET /api/setup') {
                 const s = readState();
                 return send(200, { success: true, configured: isConfigured(), running: setupJob.running, error: setupJob.error,
                     done: setupJob.done, log: setupJob.log.slice(-400), state: { nodeId: s.nodeId, edition: s.edition, name: s.name } });
             }
             if (route === 'GET /api/setup/detect') {
-                const [ip, pings] = await Promise.all([detectPublicIp(), measureRegions()]);
-                // How many modes fit: about 2.9 GB for the first mode while it loads, 2.5 GB for each
-                // further one (the server kit's Server.dll frees the data a server never uses); about
-                // 1.8 GB for each further one with memory sharing (RV_KSM=on); about 0.9 GB kept for
-                // everything else.
+                const [publicIp, pings] = await Promise.all([detectPublicIp(), measureRegions()]);
+                // About 2.9 GB for the first mode while it loads, 2.5 GB for each further one (1.8 GB with memory
+                // sharing, RV_KSM=on); about 0.9 GB kept for everything else.
                 const memMb = ops.system().memTotalMb || 0, usable = memMb - 900;
                 const ksm = /^(1|on|yes|true)$/i.test(process.env.RV_KSM || '');
                 const first = 2900, each = ksm ? 1800 : 2500;
                 const fit = Math.max(1, Math.min(5, 1 + Math.floor((usable - first) / each)));
-                return send(200, { success: true, publicIp: ip, pings, regions: REGIONS, modes: MODES, memMb, ksm, fit });
+                return send(200, { success: true, publicIp, pings, regions: REGIONS, modes: MODES, memMb, ksm, fit });
             }
             if (route === 'POST /api/setup') {
                 if (setupJob.running) return fail(409, 'Setup is already running.');
+                if (isConfigured()) return fail(409, 'This server is already set up.');
                 const b = await readBody(req);
                 const modes = Array.isArray(b.modes) ? b.modes.filter(m => MODES.some(x => x.key === m)) : [];
+                did('start setup', String(b.edition || ''), modes.join(','));
                 startSetup({ edition: b.edition, setupCode: String(b.setupCode || '').trim(), contact: String(b.contact || '').trim(),
                     name: String(b.name || '').trim().slice(0, 60), modes, publicIp: String(b.publicIp || '').trim(), region: String(b.region || '').trim(),
                     nodeId: String(b.nodeId || '').trim(), nodeKey: String(b.nodeKey || '').trim() });
@@ -146,7 +232,18 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, host = 
         } catch (e) {
             return fail(500, e.message);
         }
-    });
-    server.listen(port, host, () => log(`[rv] web UI on http://${host}:${port}`));
-    return server;
+    };
+
+    const bind = process.env.RV_WEBUI_BIND || '127.0.0.1';
+    const servers = [http.createServer(handler(false))];
+    servers[0].listen(port, bind, () => log(`[rv] admin panel on http://${bind}:${port}${bind === '127.0.0.1' ? ' (this machine only - see README: Securing the admin panel)' : ''}`));
+    if (/^(1|on|yes|true)$/i.test(process.env.RV_WEBUI_PUBLIC || '')) {
+        try {
+            const httpsPort = Number(process.env.RV_WEBUI_HTTPS_PORT || 8443);
+            const s = https.createServer(certificate(log), handler(true));
+            s.listen(httpsPort, '0.0.0.0', () => log(`[rv] admin panel on https://0.0.0.0:${httpsPort} (RV_WEBUI_PUBLIC=1, self-signed certificate)`));
+            servers.push(s);
+        } catch (e) { log(`[rv] admin panel HTTPS not started: ${e.message}`); }
+    }
+    return servers[0];
 }
