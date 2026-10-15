@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# rV Modes in the terminal - the Rumbleverse server's menu on this machine, also over SSH.
+#
+#   rvmodes                 the interactive menu (modes, restarts, settings, updates, logs, admin panel sign-in)
+#   rvmodes status          any single rv command: status, mode solo on, restart duos, logs supervisor, owner-password ...
+#   rvmodes app             the rV Modes desktop app (on a machine with a desktop)
+#
+# Installed by rvserver-linux-setup.sh into ~/.local/bin (or /usr/local/bin). The server runs in a container
+# (Podman or Docker); this finds it - yours, or root's (then it asks for sudo).
+set -u
+NAME="${RV_CONTAINER:-rvserver}"
+
+if [ "${1:-}" = app ]; then
+    for a in "$HOME/.local/share/rvmodes/rvmodes" /opt/rvmodes/rvmodes; do [ -x "$a" ] && exec "$a"; done
+    echo "The rV Modes desktop app is not installed on this machine (rvserver-linux-setup.sh installs it on a desktop)." >&2
+    exit 1
+fi
+
+# Who and from where - written into the admin panel's audit log next to each change.
+FROM="${SSH_CLIENT%% *}"; [ -n "$FROM" ] || FROM="this machine"
+ENV_ARGS=(-e "RV_TERMINAL_USER=${SUDO_USER:-${USER:-terminal}}" -e "RV_TERMINAL_FROM=$FROM")
+
+CMD=("$@"); [ $# -gt 0 ] || CMD=(menu)
+run() {   # run <engine...>: the container's rv (the menu when no command was given)
+    local tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-it)
+    exec "$@" exec "${tty[@]}" "${ENV_ARGS[@]}" "$NAME" rv "${CMD[@]}"
+}
+has() { command -v "$1" >/dev/null 2>&1; }
+# The user's own container first (rootless Podman), then root's.
+if has podman && podman container exists "$NAME" 2>/dev/null; then run podman; fi
+if has docker && docker inspect "$NAME" >/dev/null 2>&1; then run docker; fi
+if [ "$(id -u)" != 0 ] && has sudo; then
+    if has podman && sudo podman container exists "$NAME" 2>/dev/null; then run sudo podman; fi
+    if has docker && sudo docker inspect "$NAME" >/dev/null 2>&1; then run sudo docker; fi
+fi
+echo "No Rumbleverse server container \"$NAME\" on this machine. Set one up with rvserver-linux-setup.sh." >&2
+exit 1

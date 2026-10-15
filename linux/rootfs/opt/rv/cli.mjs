@@ -5,6 +5,12 @@
 import { createInterface } from 'node:readline/promises';
 import { MODES, isConfigured } from './lib.mjs';
 import * as ops from './ops.mjs';
+import { audit, issueOwnerPassword } from './webui/auth.mjs';
+
+// Changes made in the terminal go into the admin panel's audit log too: who (the rvmodes wrapper passes the
+// machine user) and from where (the SSH client's address).
+const term = (action, target = '', detail = '') => audit({ user: process.env.RV_TERMINAL_USER || 'terminal', role: 'box', action, target,
+    detail: detail || 'terminal (rv)', ip: process.env.RV_TERMINAL_FROM || 'this machine' });
 
 export const HELP = `Rumbleverse server - terminal admin
 
@@ -78,26 +84,30 @@ export async function runCommand(args) {
         case 'mode':
             needSetup();
             if (!['on', 'off'].includes(b)) throw new Error('usage: rv mode <mode> on|off');
+            term(`mode ${b}`, a);
             return console.log(ops.setMode(a, b === 'on'));
         case 'start': case 'stop': case 'restart':
             needSetup();
             if (!a) throw new Error(`usage: rv ${cmd} <mode>`);
             await ops.instanceAction(a, cmd);
+            term(`${cmd} server`, a);
             return console.log(`${cmd} sent to ${a}.`);
-        case 'restart-all': needSetup(); return console.log(`Restarting: ${(await ops.restartAll()).join(', ') || 'nothing running'}`);
+        case 'restart-all': needSetup(); term('restart all modes'); return console.log(`Restarting: ${(await ops.restartAll()).join(', ') || 'nothing running'}`);
         case 'settings': needSetup(); if (!a) throw new Error('usage: rv settings <mode>'); return printSettings(a);
         case 'set':
             needSetup();
             if (!a || !b || c === undefined) throw new Error('usage: rv set <mode> <setting> <value> [--restart]');
+            term('change settings', a, `${b}=${c}${args.includes('--restart') ? ' (restarted)' : ''} - terminal (rv)`);
             return console.log(await ops.saveSettings(a, { [b]: c }, { restart: args.includes('--restart') }));
-        case 'update': needSetup(); return console.log((await ops.update()).message || 'Update started.');
-        case 'rollback': needSetup(); return console.log((await ops.rollback()).message || 'Rollback started.');
+        case 'update': needSetup(); term('update server kit'); return console.log((await ops.update()).message || 'Update started.');
+        case 'rollback': needSetup(); term('roll back server kit'); return console.log((await ops.rollback()).message || 'Rollback started.');
         case 'supervisor':
             needSetup();
             if (!['start', 'stop', 'restart'].includes(a)) throw new Error('usage: rv supervisor start|stop|restart');
             await ops.control(a);
+            term(`${a} all servers (supervisor)`);
             return console.log(`Supervisor ${a} done.`);
-        case 'leave': needSetup(); return console.log(await ops.leave());
+        case 'leave': needSetup(); term('leave the server list'); return console.log(await ops.leave());
         case 'logs': return console.log(ops.tail(ops.logFile(a || 'supervisor'), Number(b) || 100) || '(empty)');
         case 'help': case '--help': case '-h': return console.log(HELP);
         default: throw new Error(`Unknown command "${cmd}".\n\n${HELP}`);
@@ -123,7 +133,8 @@ export async function menu() {
   2) Switch a mode on/off    7) Server kit: update / roll back / review status
   3) Restart a mode          8) Stop / start / restart all servers (supervisor)
   4) Stop or start a mode    9) Show a log
-  5) Change mode settings    0) Quit`);
+  5) Change mode settings    a) Admin panel: owner's one-time sign-in
+                             0) Quit`);
         const choice = await ask('\nChoice: ');
         if (choice === '0' || choice === 'q') break;
         await safely(async () => {
@@ -133,18 +144,19 @@ export async function menu() {
                     const m = await pickMode(); if (!m) return;
                     const on = (await ask('On or off? (on/off): ')).toLowerCase();
                     if (!['on', 'off'].includes(on)) return console.log('  Nothing changed.');
+                    term(`mode ${on}`, m);
                     return console.log('  ' + ops.setMode(m, on === 'on'));
                 }
                 case '3': {
                     const m = await pickMode(); if (!m) return;
                     if ((await ask(`Restart ${m}? Players on it are disconnected. (y/N): `)).toLowerCase() !== 'y') return;
-                    await ops.instanceAction(m, 'restart'); return console.log('  Restart sent.');
+                    await ops.instanceAction(m, 'restart'); term('restart server', m); return console.log('  Restart sent.');
                 }
                 case '4': {
                     const m = await pickMode(); if (!m) return;
                     const what = (await ask('stop or start?: ')).toLowerCase();
                     if (!['stop', 'start'].includes(what)) return console.log('  Nothing changed.');
-                    await ops.instanceAction(m, what); return console.log(`  ${what} sent.`);
+                    await ops.instanceAction(m, what); term(`${what} server`, m); return console.log(`  ${what} sent.`);
                 }
                 case '5': {
                     const m = await pickMode(); if (!m) return;
@@ -155,28 +167,35 @@ export async function menu() {
                     const v = await ask(`New value for "${x.label}"${hint(x)} [${x.unset ? 'default' : x.value}]: `);
                     if (v === '') return console.log('  Nothing changed.');
                     const now = (await ask('Restart this server now to apply it? A match in progress ends. (y/N): ')).toLowerCase() === 'y';
+                    term('change settings', m, `${x.key}=${v}${now ? ' (restarted)' : ''} - terminal (rv)`);
                     return console.log('  ' + await ops.saveSettings(m, { [x.key]: v }, { restart: now }));
                 }
                 case '6':
                     if ((await ask('Restart every running mode? Players are disconnected. (y/N): ')).toLowerCase() !== 'y') return;
+                    term('restart all modes');
                     return console.log(`  Restarting: ${(await ops.restartAll()).join(', ') || 'nothing running'}`);
                 case '7': {
                     await printNode();
                     const w = (await ask('u) update   r) roll back   empty) back: ')).toLowerCase();
-                    if (w === 'u') return console.log('  ' + ((await ops.update()).message || 'Update started.'));
+                    if (w === 'u') { term('update server kit'); return console.log('  ' + ((await ops.update()).message || 'Update started.')); }
                     if (w === 'r' && (await ask('Roll back to the previous kit? (y/N): ')).toLowerCase() === 'y')
-                        return console.log('  ' + ((await ops.rollback()).message || 'Rollback started.'));
+                        { term('roll back server kit'); return console.log('  ' + ((await ops.rollback()).message || 'Rollback started.')); }
                     return;
                 }
                 case '8': {
                     const w = (await ask('stop / start / restart (empty = back): ')).toLowerCase();
                     if (!['stop', 'start', 'restart'].includes(w)) return;
                     if (w !== 'start' && (await ask(`${w} ALL game servers? (y/N): `)).toLowerCase() !== 'y') return;
-                    await ops.control(w); return console.log(`  Supervisor ${w} done.`);
+                    await ops.control(w); term(`${w} all servers (supervisor)`); return console.log(`  Supervisor ${w} done.`);
                 }
                 case '9': {
                     const which = (await ask(`Which log? (supervisor, setup, ${MODES.map(m => m.key).join(', ')}) [supervisor]: `)) || 'supervisor';
                     return console.log(ops.tail(ops.logFile(which), 60) || '(empty)');
+                }
+                case 'a': {
+                    const r = issueOwnerPassword('rv menu');
+                    if (r.error) return console.log('  ' + r.error);
+                    return console.log(`\n  Admin panel - first sign-in (works ONCE, until ${r.expires}):\n    User name: ${r.user}\n    One-time password: ${r.password}\n  You then choose your own user name and password. This is not shown again.`);
                 }
                 default: return console.log('  Unknown choice.');
             }
