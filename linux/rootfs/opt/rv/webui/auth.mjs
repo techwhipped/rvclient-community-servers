@@ -20,21 +20,24 @@ const OTP_HOURS = 24;
 const MIN_PASSWORD = 10;
 
 // Every permission a role can have. "team" (members, roles) is the owner's alone.
+// The ids are the rVclient admin panel's own (the box panel reuses its code and checks).
 export const PERMISSIONS = [
-    { id: 'view', label: 'See the server', desc: 'Dashboard, modes, players, memory and the server kit version.' },
-    { id: 'logs', label: 'Read logs', desc: 'The supervisor, setup and game server logs.' },
-    { id: 'servers.restart', label: 'Start, stop and restart servers', desc: 'One mode, all modes, or the supervisor (players on it are disconnected).' },
-    { id: 'servers.mode', label: 'Switch modes and Zero Wait on / off', desc: 'Which modes run, and Zero Wait (a second server ready for the next match).' },
-    { id: 'servers.settings', label: 'Change mode settings', desc: 'Bots, countdowns and the other per-mode settings.' },
-    { id: 'updates', label: 'Install or roll back server kits', desc: 'Update the server kit now, or go back to the previous one.' },
-    { id: 'setup', label: 'Run the server setup', desc: 'Register the box with rVclient (only while it is not set up yet).' },
-    { id: 'audit', label: 'See the audit log', desc: 'Who did what, and every login.' },
+    { id: 'servers.view', group: 'Servers', label: 'See the server', desc: 'Dashboard and Servers: modes, players, memory and the server kit version.' },
+    { id: 'servers.logs', group: 'Servers', label: 'Read logs', desc: 'The supervisor, setup and game server logs.' },
+    { id: 'servers.restart', group: 'Servers', label: 'Restart servers', desc: 'Start, stop or restart one mode, all modes, or the supervisor (players on it are dropped).' },
+    { id: 'servers.mode', group: 'Servers', label: 'Switch modes and Zero Wait on / off', desc: 'Which modes run, and Zero Wait (a second server ready for the next match).' },
+    { id: 'servers.settings', group: 'Servers', label: 'Change server settings', desc: 'A mode > Settings: bots, countdowns and the other per-mode settings. They apply after the current match of that server.' },
+    { id: 'servers.update', group: 'Servers', label: 'Update / roll back server files', desc: 'Install the newest server kit now, or go back to the previous one.' },
+    { id: 'servers.setup', group: 'Servers', label: 'Run the server setup', desc: 'Register the box with rVclient (only while it is not set up yet).' },
+    { id: 'audit.view', group: 'Panel', label: 'See the audit log', desc: 'Who did what, and when - every action and every sign-in.' },
 ];
+// Roles saved before the ids matched the rVclient panel's.
+const OLD_PERM = { view: 'servers.view', logs: 'servers.logs', updates: 'servers.update', setup: 'servers.setup', audit: 'audit.view' };
 const PERM_IDS = new Set(PERMISSIONS.map(p => p.id));
 export const BUILTIN_ROLES = {
     owner: { name: 'Owner', perms: [...PERM_IDS, 'team'] },
     admin: { name: 'Admin', perms: [...PERM_IDS] },
-    moderator: { name: 'Moderator', perms: ['view', 'logs', 'servers.restart'] },
+    moderator: { name: 'Moderator', perms: ['servers.view', 'servers.logs', 'servers.restart'] },
 };
 
 // ---- storage -------------------------------------------------------------------------------
@@ -67,7 +70,7 @@ const validName = n => /^[A-Za-z0-9._-]{3,32}$/.test(n);
 export function roleInfo(a, role) {
     if (Object.hasOwn(BUILTIN_ROLES, role)) return BUILTIN_ROLES[role];
     const c = a.roles?.[role];
-    return c ? { name: c.name, perms: (c.perms || []).filter(p => PERM_IDS.has(p)) } : null;
+    return c ? { name: c.name, perms: (c.perms || []).map(p => OLD_PERM[p] || p).filter(p => PERM_IDS.has(p)) } : null;
 }
 export const hasOwner = (a = load()) => Object.values(a.users).some(u => u.role === 'owner');
 
@@ -101,7 +104,7 @@ export function issueOwnerPassword(by = 'rv owner-password') {
     const now = new Date();
     a.otp = { ...hash(password), issuedAt: now.toISOString(), expires: new Date(now.getTime() + OTP_HOURS * 3600e3).toISOString() };
     save(a);
-    audit({ user: '(box)', action: 'issue owner one-time password', detail: by });
+    audit({ user: '(box)', role: 'box', action: 'issue owner one-time password', detail: by });
     return { user: 'owner', password, expires: a.otp.expires };
 }
 export function resetOwner() {
@@ -110,7 +113,7 @@ export function resetOwner() {
     for (const [k, u] of Object.entries(a.users)) if (u.role === 'owner') delete a.users[k];
     a.otp = null;
     save(a);
-    audit({ user: '(box)', action: 'reset owner', detail: owners.length ? `removed ${owners.join(', ')}` : 'no owner yet' });
+    audit({ user: '(box)', role: 'box', action: 'reset owner', detail: owners.length ? `removed ${owners.join(', ')}` : 'no owner yet' });
     return issueOwnerPassword('rv reset-owner');
 }
 
@@ -136,14 +139,15 @@ export function login(name, password, ip) {
         if (!matches(a.otp, password)) return bad('wrong one-time password');
         const token = randomBytes(32).toString('hex');
         sessions.set(token, { user: 'owner', ownerSetup: true, expires: Date.now() + 3600e3, created: Date.now() });
-        audit({ user: 'owner', action: 'login with one-time password', ip });
+        audit({ user: 'owner', role: 'owner', action: 'login with one-time password', ip });
         return { token, ownerSetup: true, mustChange: true };
     }
     const u = a.users[k];
     if (!u || !matches(u, password)) return bad(u ? 'wrong password' : 'unknown user');
     const token = randomBytes(32).toString('hex');
     sessions.set(token, { user: k, expires: Date.now() + SESSION_HOURS * 3600e3, created: Date.now() });
-    audit({ user: u.name, action: 'login', ip });
+    u.lastLogin = new Date().toISOString(); save(a);
+    audit({ user: u.name, role: u.role, action: 'login', ip });
     return { token, mustChange: !!u.mustChange };
 }
 // The signed-in person for a session token: { key, name, role, perms, mustChange, ownerSetup } | null.
@@ -181,7 +185,7 @@ export function createOwner(token, name, password, ip) {
     a.otp = null;   // used up
     save(a);
     sessions.delete(token);
-    audit({ user: name, action: 'owner account created', ip });
+    audit({ user: name, role: 'owner', action: 'owner account created', ip });
     return login(name, password, ip);
 }
 export function changePassword(k, current, next, ip) {
@@ -202,9 +206,9 @@ export function teamView() {
     return {
         permissions: PERMISSIONS,
         members: Object.values(a.users).map(u => ({ name: u.name, role: u.role, roleName: roleInfo(a, u.role)?.name || u.role,
-            mustChange: !!u.mustChange, createdAt: u.createdAt, createdBy: u.createdBy || '' })).sort((x, y) => x.name.localeCompare(y.name)),
+            mustChange: !!u.mustChange, createdAt: u.createdAt, createdBy: u.createdBy || '', lastLogin: u.lastLogin || '' })).sort((x, y) => x.name.localeCompare(y.name)),
         roles: [...Object.entries(BUILTIN_ROLES).map(([id, r]) => ({ id, name: r.name, perms: r.perms.filter(p => p !== 'team'), builtin: true, members: count(id) })),
-            ...Object.entries(a.roles).map(([id, r]) => ({ id, name: r.name, perms: (r.perms || []).filter(p => PERM_IDS.has(p)), builtin: false, members: count(id) }))],
+            ...Object.entries(a.roles).map(([id, r]) => ({ id, name: r.name, perms: roleInfo(a, id).perms, builtin: false, members: count(id) }))],
     };
 }
 // A new member, or a password reset: they get a starting password and must change it at first login.
@@ -217,7 +221,7 @@ export function addMember(by, name, role, ip) {
     const password = randomPassword(14), now = new Date().toISOString();
     a.users[key(name)] = { name, ...hash(password), role, mustChange: true, createdAt: now, createdBy: by, pwAt: now };
     save(a);
-    audit({ user: by, action: 'add member', target: name, detail: roleInfo(a, role).name, ip });
+    audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: 'add member', target: name, detail: roleInfo(a, role).name, ip });
     return { name, password };
 }
 export function resetMember(by, name, ip) {
@@ -228,7 +232,7 @@ export function resetMember(by, name, ip) {
     Object.assign(u, hash(password), { mustChange: true, pwAt: new Date().toISOString() });
     save(a);
     endSessionsOf(key(name));
-    audit({ user: by, action: 'reset member password', target: u.name, ip });
+    audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: 'reset member password', target: u.name, ip });
     return { name: u.name, password };
 }
 export function setMemberRole(by, name, role, ip) {
@@ -238,7 +242,7 @@ export function setMemberRole(by, name, role, ip) {
     if (!roleInfo(a, role)) return { error: 'Unknown role.' };
     u.role = role;
     save(a);
-    audit({ user: by, action: 'change role', target: u.name, detail: roleInfo(a, role).name, ip });
+    audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: 'change role', target: u.name, detail: roleInfo(a, role).name, ip });
     return { ok: true };
 }
 export function removeMember(by, name, ip) {
@@ -248,7 +252,7 @@ export function removeMember(by, name, ip) {
     delete a.users[key(name)];
     save(a);
     endSessionsOf(key(name));
-    audit({ user: by, action: 'remove member', target: u.name, ip });
+    audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: 'remove member', target: u.name, ip });
     return { ok: true };
 }
 export function saveRole(by, { id, name, perms }, ip) {
@@ -264,7 +268,7 @@ export function saveRole(by, { id, name, perms }, ip) {
     if (isNew) id = 'r-' + randomBytes(4).toString('hex');
     a.roles[id] = { name, perms: [...new Set((perms || []).map(String))].filter(p => PERM_IDS.has(p)) };
     save(a);
-    audit({ user: by, action: isNew ? 'create role' : 'edit role', target: name, detail: a.roles[id].perms.join(', ') || 'no permissions', ip });
+    audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: isNew ? 'create role' : 'edit role', target: name, detail: a.roles[id].perms.join(', ') || 'no permissions', ip });
     return { id };
 }
 export function deleteRole(by, id, ip) {
@@ -275,7 +279,7 @@ export function deleteRole(by, id, ip) {
     const name = a.roles[id].name;
     delete a.roles[id];
     save(a);
-    audit({ user: by, action: 'delete role', target: name, ip });
+    audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: 'delete role', target: name, ip });
     return { ok: true };
 }
 export const upgradedFromSinglePassword = () => load().upgradedFrom === 'single-password' && !hasOwner();

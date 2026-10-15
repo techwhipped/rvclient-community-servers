@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rumbleverse Server Admin</title>
-<!-- The rVclient admin panel's design (stylesheet + icons copied from it), for one server box. -->
+<title>RVClient Server Admin</title>
+<!-- Built by build_box_panel.py from the rVclient admin panel: same stylesheet, icons and page parts, for one server box. -->
 <style>
   /* ==== design tokens ==================================================================== */
   :root, :root[data-theme="dark"] {
@@ -449,36 +449,17 @@
   }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 @media (max-width: 1000px) { .tk-grid { grid-template-columns: minmax(0,1fr) !important; } }
-  /* box panel extras */
   .hidden { display: none !important; }
-  .login .field { text-align: left; margin-top: 14px; }
-  .login form .btn { width: 100%; justify-content: center; margin-top: 18px; }
-  .srv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
-  .srv { border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-  .srv-top { display: flex; align-items: center; gap: 10px; }
-  .srv-top b { font-size: 15px; }
-  .srv-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-  .srv-stats div { background: var(--surface2); border-radius: 8px; padding: 8px 10px; }
-  .srv-stats small { display: block; color: var(--text3); font-size: 11px; }
-  .srv-stats b { font-size: 14px; }
-  .srv-switches { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; }
-  .srv-switches label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text2); }
-  .srv-acts { display: flex; gap: 6px; flex-wrap: wrap; }
-  .kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
-  .kv small { display: block; color: var(--text3); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-  .kv b { font-size: 14px; word-break: break-all; }
-  pre.log { max-height: 60vh; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--r);
+  pre.log { max-height: 62vh; overflow: auto; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--r);
     padding: 12px; font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; margin: 0; }
   .once { font-family: ui-monospace, Consolas, monospace; font-size: 18px; letter-spacing: .04em; background: var(--surface2);
-    border: 1px dashed var(--border); border-radius: 8px; padding: 10px 14px; user-select: all; text-align: center; }
-  .modes-pick { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 6px; }
-  .modes-pick label, .radio-row label { display: inline-flex; gap: 6px; align-items: center; }
-  .radio-row { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 6px; }
+    border: 1px dashed var(--border); border-radius: 8px; padding: 10px 14px; user-select: all; text-align: center; margin-top: 12px; }
+  .login form .field { text-align: left; margin-top: 14px; }
   .noaccess { max-width: 560px; margin: 40px auto; text-align: center; }
-  .noaccess .code { font-size: 44px; font-weight: 800; color: var(--text3); line-height: 1; margin: 10px 0 6px; }
+  .noaccess .code { font-size: 44px; font-weight: 800; letter-spacing: .02em; color: var(--text3); line-height: 1; margin: 10px 0 6px; }
   .noaccess .perm { text-align: left; margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface2); }
   .noaccess .perm b { display: block; }
-  .noaccess .acts { display: flex; gap: 8px; justify-content: center; margin-top: 18px; }
+  .noaccess .acts { display: flex; gap: 8px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
@@ -534,17 +515,30 @@ const LOGO = `<svg class="mark" viewBox="0 0 40 34" aria-hidden="true"><defs><li
   <path d="M2 3h13l8 15 8-15h7L25 31h-6L10 13H8l4 18H6z" fill="url(#lg)"/></svg>`;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const pref = { get(k, d) { try { return localStorage.getItem('rvb.' + k) ?? d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('rvb.' + k, v); } catch { /* private window */ } } };
+const ROLE_NAME = { owner: 'Owner', admin: 'Admin', moderator: 'Moderator' };
+let me = null, view = 'dashboard', timer = null, cache = { nodes: [], modes: {}, serverRelease: '', ourRelease: '', serverUpdates: {} };
+let loaded = false, lastOk = 0, loadError = '', st = null, nodeInfo = null, secure = true, local = true;
+const pages = {}, openBox = new Map();
+let boxOpenDefault = true, noAccessAt = 0;
+// can(<permission id>) - the owner can do everything; can('owner') = only the owner. The box checks the same
+// permissions on every request; this only hides what you can't use.
+const can = p => Array.isArray(p) ? p.some(can) : !!me && (me.role === 'owner' || (p !== 'owner' && (me.perms || []).includes(p)));
+const pref = { get(k, d) { try { return localStorage.getItem('rvp.' + k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('rvp.' + k, v); } catch { /* private window */ } } };
 document.documentElement.dataset.theme = pref.get('theme', 'dark');
 
-let me = null, view = 'dashboard', timer = null, st = null, nodeInfo = null, perms = [], noAccessFor = null, secure = true, local = true;
-// can(<permission>) - the owner can do everything. The box checks the same on every request; this only hides buttons.
-const can = p => !!me && (me.role === 'owner' || (me.perms || []).includes(p));
-
-// ---- shared pieces (as in the rVclient admin panel) --------------------------------------------
-let noAccessAt = 0;
+// ---- copied from the rVclient admin panel (build_box_panel.py) ----------------------------------------
+const MODE_NAMES = { solo: 'Solos', duos: 'Duos', trios: 'Trios', squads: 'Squads', playground: 'Playground' };
+const MODE_ICON = { solo: 'user', duos: 'duo', trios: 'trio', squads: 'trio', playground: 'pad' };
+const CONFIG_MODE = { 'battleroyale-solo': 'solo', 'battleroyale-duo': 'duos', 'battleroyale-trio': 'trios',
+  'battleroyale-quad': 'squads', 'playground-playground': 'playground' };
+const FLOW = { 0: 'free roam', 1: 'waiting', 2: 'on the barge', 3: 'in a match', 4: 'ending' };
+const STATUS_NAME = { approved: 'Approved', pending: 'Waiting for approval', denied: 'Denied', blocked: 'Blocked', private: 'Private' };
+const oursBox = n => n.owner === 'admin' || (n.owner === 'community' && n.official);
+const relFor = n => oursBox(n) ? cache.ourRelease || cache.serverRelease : cache.serverRelease;
+const ahead = n => !!n.serverVersion && !!relFor(n) && older(relFor(n), n.serverVersion);
 function toast(msg, bad) {
+  // A refused action already showed the "No access" dialog - no second, red toast for it.
   if (bad && Date.now() - noAccessAt < 2000) return;
   const t = document.createElement('div');
   t.className = 'toast' + (bad ? ' bad' : '');
@@ -553,151 +547,425 @@ function toast(msg, bad) {
   $('#toasts').appendChild(t);
   setTimeout(() => t.remove(), bad ? 6000 : 3800);
 }
-// Styled confirm() / prompt(); html = trusted markup we build ourselves.
-function dialog({ title, message = '', html = '', input = null, confirm = 'Confirm', cancel = 'Cancel', danger = false, icon }) {
+function dialog({ title, message = '', input = null, confirm = 'Confirm', cancel = 'Cancel', danger = false, icon }) {
   return new Promise(resolve => {
     const back = document.createElement('div');
     back.className = 'modal-back';
     back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt">
       <div class="m-head"><div class="m-ic ${danger ? 'danger' : ''}">${ic(icon || (danger ? 'warn' : 'info'))}</div>
         <div class="grow"><h3 id="mt">${esc(title)}</h3>${message ? `<p>${esc(message).replace(/\n/g, '<br>')}</p>` : ''}</div></div>
-      ${html}
-      ${input ? `<label class="field"><span>${esc(input.label || '')}</span><input id="m-in" value="${esc(input.value || '')}" placeholder="${esc(input.placeholder || '')}"></label>` : ''}
-      <div class="modal-acts">${cancel ? `<button class="btn ghost" data-x>${esc(cancel)}</button>` : ''}
+      ${input ? `<label class="field"><span>${esc(input.label || 'Reason')}</span>
+        <textarea id="m-in" rows="3" placeholder="${esc(input.placeholder || '')}">${esc(input.value || '')}</textarea>
+        ${input.hint ? `<span class="hint">${esc(input.hint)}</span>` : ''}</label>` : ''}
+      <div class="modal-acts"><button class="btn ghost" data-x>${esc(cancel)}</button>
         <button class="btn ${danger ? 'danger-solid' : 'primary'}" data-ok>${esc(confirm)}</button></div></div>`;
     const done = v => { back.remove(); document.removeEventListener('keydown', key); resolve(v); };
-    const ok = () => done(input ? back.querySelector('#m-in').value : back);
+    const ok = () => done(input ? back.querySelector('#m-in').value : true);
     const no = () => done(input ? null : false);
-    const key = e => { if (e.key === 'Escape') no(); if (e.key === 'Enter' && !input && e.target.tagName !== 'TEXTAREA') ok(); };
+    const key = e => { if (e.key === 'Escape') no(); if (e.key === 'Enter' && !input) ok(); };
     back.addEventListener('mousedown', e => { if (e.target === back) no(); });
-    back.querySelector('[data-x]')?.addEventListener('click', no);
+    back.querySelector('[data-x]').onclick = no;
     back.querySelector('[data-ok]').onclick = ok;
     document.addEventListener('keydown', key);
     document.body.appendChild(back);
-    (back.querySelector('#m-in') || back.querySelector('input,select') || back.querySelector('[data-ok]')).focus();
+    (back.querySelector('#m-in') || back.querySelector('[data-ok]')).focus();
   });
 }
-const pageHead = (title, desc, acts = '') => `<div class="page-head"><div class="grow"><h1>${esc(title)}</h1>${desc ? `<p>${desc}</p>` : ''}</div>${acts ? `<div class="acts">${acts}</div>` : ''}</div>`;
-const emptyState = (title, text = '', icon = 'info') => `<div class="empty"><div class="e-ic">${ic(icon)}</div><b>${esc(title)}</b>${text ? `<span>${text}</span>` : ''}</div>`;
-const fmtUp = s => !s ? '-' : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
-const gb = mb => mb == null ? '-' : `${(mb / 1024).toFixed(1)} GB`;
-const when = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); };
+function pageHead(title, desc, acts = '') {
+  return `<div class="page-head"><div class="grow"><h1>${esc(title)}</h1>${desc ? `<p>${desc}</p>` : ''}</div>${acts ? `<div class="acts">${acts}</div>` : ''}</div>`;
+}
+function emptyState(title, text = '', icon = 'info', cls = '') {
+  return `<div class="empty ${cls}"><div class="e-ic ${icon === 'check' ? 'ok' : ''}">${ic(icon)}</div><b>${esc(title)}</b>${text ? `<span>${text}</span>` : ''}</div>`;
+}
+function paged(key, list, size) {
+  const n = Math.max(1, Math.ceil(list.length / size));
+  const p = Math.min(Math.max(1, pages[key] || 1), n); pages[key] = p;
+  const from = (p - 1) * size;
+  const pager = list.length > size ? `<div class="pager"><span>${from + 1}-${Math.min(from + size, list.length)} of ${list.length}</span>
+    <div class="row"><button class="btn sm" data-pg="${key}" data-to="${p - 1}" ${p <= 1 ? 'disabled' : ''}>Previous</button>
+      <span>Page ${p} of ${n}</span><button class="btn sm" data-pg="${key}" data-to="${p + 1}" ${p >= n ? 'disabled' : ''}>Next</button></div></div>` : '';
+  return { items: list.slice(from, from + size), pager };
+}
+function skeleton() {
+  return `<div class="page-head"><div class="grow"><div class="sk" style="height:26px;width:220px"></div><div class="sk" style="height:14px;width:360px;margin-top:10px"></div></div></div>
+    <div class="kpis">${'<div class="kpi"><div class="sk" style="height:14px;width:60%"></div><div class="sk" style="height:30px;width:40%"></div></div>'.repeat(4)}</div>
+    <div class="card"><div class="card-b">${'<div class="sk" style="height:48px;margin:6px 0"></div>'.repeat(3)}</div></div>`;
+}
+function markLive() { lastOk = Date.now(); loadError = ''; setLive(); }
+function setLive() {
+  const el = $('#live'); if (!el) return;
+  const bad = !!loadError;
+  el.classList.toggle('bad', bad);
+  el.querySelector('.dot').className = 'dot ' + (bad ? 'bad' : lastOk ? 'ok' : '');
+  el.querySelector('.lt').textContent = bad ? 'Backend unreachable - retrying' : lastOk ? 'Live' : 'Connecting...';
+  el.title = bad ? loadError : lastOk ? 'Updated ' + new Date(lastOk).toLocaleTimeString() + ' - refreshes every 5 seconds' : '';
+}
+function boxSummary(n) {
+  const live = n.servers.filter(s => s.alive && !s.off);
+  const players = n.servers.reduce((a, s) => a + (s.players || 0), 0);
+  const faults = n.servers.some(s => s.faults !== null && s.faults !== undefined) ? n.servers.reduce((a, s) => a + (s.faults || 0), 0) : '-';
+  return { on: live.length > 0, players, faults };
+}
+function ago(ms) { if (!ms) return 'never'; const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? s + 's ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago'; }
+function verNum(v) { return String(v || '').split('.').map(Number); }
+function older(a, b) { const x = verNum(a), y = verNum(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0; } return false; }
+function behind(n) { return !!relFor(n) && n.status !== 'pending' && n.status !== 'denied' && n.serverVersion !== relFor(n); }
+function updateLine(n) {
+  const u = n.update, rel = relFor(n);
+  const ver = `${ic('gear')} Server ${esc(n.serverVersion || 'unknown')}` +
+    (behind(n) ? ` <span class="badge warn">${ahead(n) ? `Stable is ${esc(rel)}` : `Update ${esc(rel)} available`}</span>` : rel && n.serverVersion === rel ? ' <span class="badge ok">Up to date</span>' : '');
+  const st = u && u.state && u.state !== 'done' ? ` <span class="badge ${u.state === 'failed' || u.state === 'rolled-back' ? 'bad' : 'info'}">Update ${esc(u.state)}${u.version ? ' ' + esc(u.version) : ''}</span>${u.message ? ` <span class="dim">${esc(u.message)}</span>` : ''}` : '';
+  return ver + st;
+}
+function formDialog({ title, text = '', icon = 'plus', confirm = 'Save', fields, validate }) {
+  return new Promise(resolve => {
+    const back = document.createElement('div');
+    back.className = 'modal-back';
+    back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="ft" style="max-width:520px">
+      <div class="m-head"><div class="m-ic">${ic(icon)}</div><div class="grow"><h3 id="ft">${esc(title)}</h3>${text ? `<p>${text}</p>` : ''}</div></div>
+      ${fields.map(f => `<label class="field" style="margin-top:14px"><span>${esc(f.label)}</span>${f.html}${f.hint ? `<span class="hint">${f.hint}</span>` : ''}</label>`).join('')}
+      <div class="modal-acts"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" data-ok>${esc(confirm)}</button></div></div>`;
+    const val = () => Object.fromEntries(fields.map(f => [f.id, back.querySelector('#' + f.id).value.trim()]));
+    const done = v => { back.remove(); document.removeEventListener('keydown', key); resolve(v); };
+    const ok = () => { const v = val(); const err = validate ? validate(v) : ''; if (err) { toast(err, true); return; } done(v); };
+    const key = e => { if (e.key === 'Escape') done(null); if (e.key === 'Enter' && e.target.tagName === 'INPUT') ok(); };
+    back.addEventListener('mousedown', e => { if (e.target === back) done(null); });
+    back.querySelector('[data-x]').onclick = () => done(null);
+    back.querySelector('[data-ok]').onclick = ok;
+    document.addEventListener('keydown', key);
+    document.body.appendChild(back);
+    back.querySelector('input, select')?.focus();
+  });
+}
+function permChips(perms, max = 4) {
+  const all = teamData.permissions;
+  if (perms.length === all.length) return '<span class="badge accent">Every permission</span>';
+  if (!perms.length) return '<span class="badge">No permissions</span>';
+  const labels = perms.map(p => all.find(x => x.id === p)?.label || p);
+  return labels.slice(0, max).map(l => `<span class="badge">${esc(l)}</span>`).join(' ') + (labels.length > max ? ` <span class="badge outline">+${labels.length - max} more</span>` : '');
+}
+function roleOptions(selected) {
+  return teamData.roles.map(r => `<option value="${esc(r.id)}" ${r.id === selected ? 'selected' : ''}>${esc(r.name)}${r.builtin ? '' : ' (custom)'}</option>`).join('');
+}
+function recentHtml() {
+  const l = auditCache.list;
+  if (!l) return `<div class="card-b">${'<div class="sk" style="height:18px;margin:10px 0"></div>'.repeat(3)}</div>`;
+  if (!l.length) return emptyState('Nothing yet', 'Actions show up here as soon as someone uses the panel.', 'doc', 'sm');
+  return l.slice(0, 6).map(a => `<div class="act-item"><time title="${esc(new Date(a.at).toLocaleString())}">${esc(ago(Date.parse(a.at)))}</time>
+    <div class="grow"><b>${esc(a.by.name)}</b> <span class="muted">${esc(a.action)}</span> ${a.target ? `<b>${esc(a.target)}</b>` : ''}${a.detail ? ` <span class="dim">- ${esc(a.detail)}</span>` : ''}</div></div>`).join('');
+}
+function serverState(s) {
+  if (s.boxOff) return ['', 'Off'];
+  if (s.off) return ['', 'Off'];
+  if (!s.alive) return ['bad', 'Down / booting'];
+  if (!s.joinable) return ['warn', 'Starting'];
+  return ['ok', 'Online' + (FLOW[s.flow] ? ' · ' + FLOW[s.flow] : '')];
+}
+function modeChips(n) {
+  return Object.keys(MODE_NAMES).map(m => {
+    const list = n.servers.filter(s => CONFIG_MODE[s.config] === m);
+    const [cls, txt] = !list.length ? ['', 'not set up'] : list.some(s => !s.boxOff) ? ['on', 'on'] : ['off', 'off'];
+    return `<span class="mchip ${cls}">${esc(MODE_NAMES[m])}: ${txt}</span>`;
+  }).join('');
+}
+function modesCard() {
+  const entries = Object.entries(cache.modes);
+  return `<div class="card"><div class="card-h"><div class="grow"><h2>Game modes</h2>
+      <p>Which modes this server runs. Switching one off stops an empty server at once; one with players closes after its match. Switching it on starts it again.</p></div></div>
+    <div class="card-b">${entries.length ? `<div class="modes">${entries.map(([m, on]) => `<div class="mode">
+      <div class="av ${on ? '' : 'off'}">${ic(MODE_ICON[m] || 'pad')}</div>
+      <div class="grow"><b>${esc(MODE_NAMES[m] || m)}</b><span class="${on ? 'on-t' : 'off-t'}">${on ? 'On' : 'Off'}</span></div>
+      ${can('servers.mode') ? `<button class="switch ${on ? 'on' : ''}" role="switch" aria-checked="${on}" data-mode="${esc(m)}" data-on="${on ? '0' : '1'}"
+        title="${on ? 'Turn off' : 'Turn on'} ${esc(MODE_NAMES[m] || m)} on this server" aria-label="${esc(MODE_NAMES[m] || m)} on this server"></button>` : ''}
+    </div>`).join('')}</div>` : emptyState('No modes reported', '', 'pad', 'sm')}</div></div>`;
+}
+function boxCard(n) {
+  const sum = boxSummary(n);
+  const seen = n.lastSeen && Date.now() - n.lastSeen < 90000;
+  const main = [], more = [];
+  const nodeBtn = (a, label, icon, cls = '') => `<button class="btn sm ${cls}" data-act="node" data-node="${n.id}" data-a="${a}">${ic(icon)} ${label}</button>`;
+  const nodeItem = (a, label, icon, cls = '') => `<button class="${cls}" data-act="node" data-node="${n.id}" data-a="${a}">${ic(icon)} ${label}</button>`;
+  const cmdItem = (type, label, icon, extra = '') => `<button data-act="cmd" data-node="${n.id}" data-type="${type}" ${extra}>${ic(icon)} ${label}</button>`;
+  // Approve / deny: servers.approve = waiting community servers; servers.approve_any = any box.
+  if (n.status === 'pending' && (can('servers.approve_any') || (can('servers.approve') && n.owner === 'community')))
+    main.push(nodeBtn('approve', 'Approve', 'check', 'ok'), nodeBtn('deny', 'Deny', 'x', 'danger'));
+  if (n.status === 'denied' && can('servers.approve_any')) main.push(nodeBtn('approve', 'Approve', 'check', 'ok'));
+  // Denied: clear it off the list. It only comes back if its host runs setup again (as a new
+  // pending box) - a denied box never just sits here.
+  if (n.status === 'denied' && can('servers.remove')) main.push(nodeBtn('remove', 'Remove', 'trash', 'danger'));
+  // Denied / blocked boxes aren't part of our network and private ones belong to their owner:
+  // no restart, mode switch, update or roll back from here.
+  // Restart / mode / update on a community box (not marked Official) also needs "control community boxes".
+  const remoteOk = true;   // this panel controls its own box
+  if (n.status === 'blocked' && can('servers.block')) main.push(nodeBtn('unblock', 'Unblock', 'check', 'ok'));
+  if (remoteOk && behind(n) && can('servers.update')) main.push(`<button class="btn sm primary" data-act="cmd" data-node="${n.id}" data-type="update" data-ver="${esc(relFor(n))}">${ic('play')} ${ahead(n) ? 'Switch to' : 'Update to'} ${esc(relFor(n))}</button>`);
+  if (remoteOk && can('servers.restart') && n.servers.length && n.status !== 'pending') more.push(cmdItem('restart-all', 'Restart all servers', 'restart'));
+  if (remoteOk && can('servers.update') && n.serverVersion && n.status !== 'pending') more.push(cmdItem('rollback', 'Roll back server files', 'restart'));
+  // Launcher label: Official (ours) or Community. Our own boxes set up with the community package need this.
+  if (can('servers.official') && n.owner === 'community')
+    more.push(n.official ? nodeItem('community', 'Show as Community in the launcher', 'globe') : nodeItem('official', 'Mark as Official (ours)', 'shield'));
+  if (can('servers.official') && n.owner === 'community')
+    more.push(nodeItem('owner-name', n.ownerName ? `Hosted by: ${esc(n.ownerName)} (change)...` : 'Set "Hosted by" name...', 'user'));
+  // The box's name (what players see for a community server, what we see for ours): setup names a box after
+  // its region, so it goes stale when the region changes.
+  if (can('servers.official') && n.owner !== 'private') more.push(nodeItem('rename', 'Rename box...', 'tag'));
+  // Region: look the box up again (second opinion + its own pings) and fix it - sticks over the box's report.
+  if ((can('servers.approve') || can('servers.approve_any')) && n.owner !== 'private') more.push(nodeItem('region', 'Check / change region...', 'pin'));
+  // Its host handed the box over to us: it becomes one of ours (moves to Our Servers).
+  if (can('servers.takeover') && n.owner === 'community') more.push(nodeItem('takeover', 'Take over as our box...', 'servers'));
+  const danger = [];
+  if (n.status === 'approved' && can('servers.block')) danger.push(nodeItem('block', 'Block box...', 'ban', 'danger'));
+  if (can('servers.remove') && n.status !== 'denied') danger.push(nodeItem('remove', 'Remove box...', 'trash', 'danger'));
+  if (more.length && danger.length) more.push('<hr>');
+  more.push(...danger);
+  const moreMenu = more.length ? `<div class="menu"><button class="btn sm" data-menu aria-haspopup="true" aria-label="More actions">${ic('more')} More</button>
+    <div class="menu-list" role="menu">${more.join('')}</div></div>` : '';
+  const kind = n.owner === 'community' ? (n.official ? '<span class="badge accent">Official · community setup</span>' : '<span class="badge outline">Community</span>')
+    : n.owner === 'private' ? '' : '<span class="badge accent">Official</span>';
+  const dotCls = n.status === 'approved' || n.status === 'private' ? (seen ? 'ok' : 'bad') : n.status === 'pending' ? 'warn' : 'bad';
+  const notes = [];
+  if (n.owner === 'community' && n.network) notes.push(`<div class="note">${ic('globe')} Network: ${!n.network ? '<span class="dim">not checked yet</span>'
+    : n.network.hosting === true ? `<span class="badge ok">Hosting / VPS</span> ${esc(n.network.isp || n.network.org || '')}${n.network.country ? ' (' + esc(n.network.country) + ')' : ''}`
+    : n.network.hosting === false ? `<span class="badge bad">Home connection</span> ${esc(n.network.isp || n.network.note || '')} - needs a VPS or dedicated server for matchmaking`
+    : `<span class="badge warn">Unknown</span> ${esc(n.network.note || '')}`}${n.machine && (n.machine.os || n.machine.vm)
+    ? `<br><span class="dim">Machine: ${esc(n.machine.os || 'Windows')}${n.machine.vm ? ' · virtual machine (' + esc(n.machine.vm) + ')' : ''}</span>` : ''}</div>`);
+  if (n.regionCheck) {
+    const rc = n.regionCheck;
+    notes.push(`<div class="note">${ic('pin')} ${rc.source === 'ping'
+      ? (rc.ok ? `<span class="badge ok">Matches ${esc(n.region)}</span> ping from the box ${rc.ms} ms${rc.where ? ' · IP location ' + esc(rc.where) : ''}`
+        : `<span class="badge bad">Region mismatch</span> registered for ${esc(n.region)}${rc.ms != null ? ' (' + rc.ms + ' ms)' : ''}, but the box is closest to ${esc(rc.expectedName)} (${rc.bestMs} ms)`)
+      : (rc.ok ? `Located in ${esc(rc.where || '?')} <span class="badge ok">Matches ${esc(n.region)}</span>`
+        : `<span class="badge warn">Check region</span> registered for ${esc(n.region)}; the IP location says ${esc(rc.where || '?')} (nearest ${esc(rc.expectedName)}) - often a hosting company's office, not the server. The box's own ping check arrives with its next update.`)}</div>`);
+  }
+  notes.push(`<div class="note">${updateLine(n)}</div>`);
+  if (n.previousOwner)
+    notes.push(`<div class="note">${ic('servers')} <span>Taken over from <b>${esc(n.previousOwner.contact || 'its community host')}</b> ${esc(ago(n.previousOwner.at))}${n.previousOwner.by ? ' by ' + esc(n.previousOwner.by) : ''}</span></div>`);
+  // Automatic restarts by the box's health healer (last 5 the agent reported), newest first.
+  const heals = (n.health?.healer || []).filter(h => Date.now() - Date.parse(h.at) < 24 * 3600 * 1000).reverse();
+  if (heals.length) {
+    const lastHour = heals.filter(h => Date.now() - Date.parse(h.at) < 3600 * 1000).length;
+    notes.push(`<div class="note">${ic('restart')} Healer: <span class="badge ${lastHour >= 3 ? 'bad' : 'warn'}">${heals.length} auto-restart${heals.length === 1 ? '' : 's'} in 24 h${lastHour ? ` · ${lastHour} in the last hour` : ''}</span></div>`);
+    for (const h of heals.slice(0, 3))
+      notes.push(`<div class="note dim" style="padding-left:22px"><span>${esc(ago(Date.parse(h.at)))} · <b>${esc(h.id)}</b>: ${esc(h.reason)}</span></div>`);
+  }
+  if (n.statusReason && (n.status === 'denied' || n.status === 'blocked'))
+    notes.push(`<div class="reason">${ic('info')}<span><b>${n.status === 'denied' ? 'Denied' : 'Blocked'}:</b> ${esc(n.statusReason)}</span></div>`);
+  const open = openBox.has(n.id) ? openBox.get(n.id) : boxOpenDefault;
+  return `<article class="box">
+    <div class="box-top">
+      <div class="box-id"><span class="dot ${dotCls}" title="${seen ? 'Agent connected' : 'Agent not connected'}"></span>
+        <div class="grow"><div class="box-name"><b>${esc(n.name)}</b><span class="badge ${esc(n.status)}">${esc(STATUS_NAME[n.status] || n.status)}</span>${kind}</div>
+          <div class="meta"><span>${ic('pin')} ${esc(n.region || 'no region yet')}</span><span class="mono">${ic('ip')} ${esc(n.publicIp || 'not registered yet')}</span>
+            <span>${ic('activity')} Agent ${seen ? '<span class="on-t">connected</span>' : 'last seen ' + ago(n.lastSeen)}${n.agentVersion ? ` · ${esc(n.agentVersion)}` : ''}</span>
+            ${n.contact ? `<span>${ic('user')} ${esc(n.contact)}</span>` : ''}</div></div></div>
+      <div class="box-stats">
+        <div class="bstat"><small>State</small><b class="${sum.on ? 'on-t' : 'off-t'}">${sum.on ? 'On' : 'Off'}</b></div>
+        <div class="bstat"><small>Players</small><b>${sum.players}</b></div>
+        <div class="bstat"><small>Faults/min</small><b class="${typeof sum.faults === 'number' && sum.faults >= 5 ? 'warn-t' : ''}">${sum.faults}</b></div>
+      </div>
+      <div class="box-acts">${main.join('')}${moreMenu}</div>
+    </div>
+    <div class="box-notes">${notes.join('')}</div>
+    <div class="chips">${modeChips(n)}</div>
+    ${n.servers.length ? `<details class="box-servers" data-box="${esc(n.id)}" ${open ? 'open' : ''}><summary>${ic('chev')} Servers (${n.servers.length})</summary>
+      <div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Server</th><th>Mode</th><th>State</th><th>Players</th><th>Faults/min</th><th>Restarts / crashes</th><th></th></tr></thead><tbody>
+      ${n.servers.map(s => { const [c, t] = serverState(s); const hs = (n.health?.servers || []).find(x => x.id === s.instance); return `<tr>
+        <td><b>${esc(s.label || s.instance)}</b><span class="sub">${esc(s.instance)} · port ${s.port}</span></td>
+        <td data-label="Mode"><span class="modecell">${ic(MODE_ICON[CONFIG_MODE[s.config]] || 'pad')} ${esc(MODE_NAMES[CONFIG_MODE[s.config]] || s.config)}</span></td>
+        <td data-label="State"><span class="state"><span class="dot ${c}"></span> ${t}</span></td><td class="num" data-label="Players">${s.players}</td>
+        <td class="num" data-label="Faults/min"><span class="${(s.faults || 0) >= 30 ? 'warn-t' : ''}">${s.faults ?? '-'}</span></td>
+        <td class="num" data-label="Restarts / crashes">${hs ? `${hs.restarts ?? 0} / <span class="${hs.crashes ? 'off-t' : ''}">${hs.crashes ?? 0}</span>` : '-'}</td>
+        <td class="acts" data-label="">${remoteOk && can('servers.restart') && n.status !== 'pending' ? `<button class="btn sm" data-act="cmd" data-node="${n.id}" data-type="restart" data-inst="${esc(s.instance)}">${ic('restart')} Restart</button>` : ''}
+          ${remoteOk && can('servers.mode') ? `<button class="btn sm ${s.boxOff ? 'primary' : ''}" data-act="cmd" data-node="${n.id}" data-type="mode" data-inst="${esc(s.instance)}" data-on="${s.boxOff ? '1' : '0'}">${ic(s.boxOff ? 'play' : 'power')} ${s.boxOff ? 'Mode on' : 'Mode off'}</button>` : ''}
+          ${false && s.players > 0 ? `<button class="btn sm" data-spectate="${esc(n.publicIp + ':' + s.port)}">${ic('eye')} Spectate</button>` : ''}
+          ${remoteOk && can('servers.settings') && n.status !== 'pending' ? `<button class="btn sm" data-srvset="${esc(n.id)}" data-inst="${esc(s.instance)}">${ic('gear')} Settings</button>` : ''}</td>
+      </tr>`; }).join('')}</tbody></table></div></details>` : `<div class="empty sm" style="border-top:1px solid var(--border)"><span>No servers reported yet.</span></div>`}
+  </article>`;
+}
+function roleEditor(role, readOnly = false) {
+  const editing = !!(role && role.id), builtin = !!role?.builtin;
+  const perms = new Set(role?.perms || []);
+  const groups = [...new Set(teamData.permissions.map(p => p.group))];
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="rt" style="max-width:620px">
+    <div class="m-head"><div class="m-ic">${ic('shield')}</div><div class="grow"><h3 id="rt">${readOnly ? esc(role.name) + ' (built-in)' : builtin ? `Edit ${esc(role.name)} (built-in)` : editing ? 'Edit role' : 'New role'}</h3>
+      <p>${readOnly ? 'A built-in role.' : builtin ? 'Changes apply to everyone with this role at once. Its name stays; Reset to default puts its original permissions back.' : 'Tick exactly what people with this role may do. Changes apply to everyone with the role at once.'}</p></div></div>
+    <label class="field"><span>Role name</span><input id="rname" maxlength="40" value="${esc(role?.name || '')}" placeholder="e.g. Server reviewer" ${readOnly || builtin ? 'disabled' : ''}></label>
+    <div style="max-height:46vh;overflow:auto;margin-top:16px;border:1px solid var(--border);border-radius:var(--r)">
+      ${groups.map(g => `<div style="padding:10px 14px 4px;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--text3)">${esc(g)}</div>
+        ${teamData.permissions.filter(p => p.group === g).map(p => `<label style="display:flex;gap:12px;align-items:flex-start;padding:9px 14px;cursor:${readOnly ? 'default' : 'pointer'}">
+          <input type="checkbox" data-perm="${esc(p.id)}" ${perms.has(p.id) ? 'checked' : ''} ${readOnly ? 'disabled' : ''} style="width:18px;height:18px;margin-top:2px;flex:none">
+          <span><b style="display:block;font-size:13.5px">${esc(p.label)}${['servers.remove', 'servers.approve_any', 'network.modes', 'servers.control_community'].includes(p.id) ? ' <span class="badge bad">Powerful</span>' : ''}</b>
+            <span class="dim small">${esc(p.desc)}</span></span></label>`).join('')}`).join('')}
+    </div>
+    <div class="modal-acts">${readOnly ? '<button class="btn primary" data-x>Close</button>' : `<button class="btn ghost" data-x>Cancel</button><button class="btn primary" data-ok>${editing ? 'Save role' : 'Create role'}</button>`}</div></div>`;
+  const close = () => { back.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', key);
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  back.querySelector('[data-x]').onclick = close;
+  const ok = back.querySelector('[data-ok]');
+  if (ok) ok.onclick = async () => {
+    const name = back.querySelector('#rname').value.trim();
+    if (!name) { back.querySelector('#rname').focus(); return toast('Give the role a name', true); }
+    const chosen = [...back.querySelectorAll('[data-perm]:checked')].map(c => c.dataset.perm);
+    try { await post('/api/team/role-save', { id: editing ? role.id : '', name, perms: chosen }); close(); toast(editing ? `Saved ${name}` : `Created ${name}`); loadTeam(); }
+    catch (e) { toast(e.message, true); }
+  };
+  document.body.appendChild(back);
+  (readOnly ? back.querySelector('[data-x]') : back.querySelector('#rname')).focus();
+}
+function renderAudit() {
+  const q = auditQ.toLowerCase();
+  const list = auditData.filter(a => !q || [a.by?.name, a.by?.role, a.action, a.target, a.detail].some(v => String(v || '').toLowerCase().includes(q)));
+  const { items, pager } = paged('audit', list, 25);
+  const body = items.length ? `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead><tbody>
+      ${items.map(a => `<tr><td class="small"><b>${esc(ago(Date.parse(a.at)))}</b><span class="sub">${esc(new Date(a.at).toLocaleString())}</span></td>
+        <td data-label="Who">${esc(a.by.name)} <span class="badge">${esc(ROLE_NAME[a.by.role] || a.by.role)}</span></td>
+        <td data-label="Action"><span class="badge accent">${esc(a.action)}</span></td><td data-label="Target">${esc(a.target)}</td><td class="muted" data-label="Detail">${esc(a.detail)}</td></tr>`).join('')}
+      </tbody></table></div>${pager}`
+    : emptyState(auditQ ? 'No entries match' : 'Nothing yet', auditQ ? 'Try another search.' : 'Every action taken in the panel shows up here.', 'doc');
+  if (!$('#alist')) {
+    $('#main').innerHTML = `${pageHead('Audit log', 'Every action taken in the panel - who, what and when.', `<button class="btn" id="areload">${ic('restart')} Refresh</button>`)}
+      <div class="card"><div class="toolbar"><div class="search">${ic('search')}<input id="aq" placeholder="Search who, action, target, detail" value="${esc(auditQ)}" aria-label="Search audit log"></div>
+        <span class="dim small" id="acount"></span></div><div id="alist"></div></div>`;
+    $('#aq').oninput = () => { auditQ = $('#aq').value.trim(); pages.audit = 1; renderAudit(); };
+    $('#areload').onclick = () => { $('#alist').innerHTML = skeletonRows(); loadAudit(); };
+  }
+  $('#acount').textContent = `${list.length} entr${list.length === 1 ? 'y' : 'ies'}`;
+  $('#alist').innerHTML = body;
+  bind($('#alist'));
+}
+const skeletonRows = () => `<div class="card-b">${'<div class="sk" style="height:36px;margin:8px 0"></div>'.repeat(4)}</div>`;
 
-// ---- API -------------------------------------------------------------------------------------------
+// ---- API ------------------------------------------------------------------------------------------
 async function api(path, opts = {}) {
   const r = await fetch(path, { method: opts.method || 'GET', credentials: 'same-origin',
     headers: { 'content-type': 'application/json', 'x-rv-ui': '1' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const j = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
-  if (r.status === 401 && path !== '/api/login') { me = null; clearInterval(timer); renderLogin('', j.upgraded); throw new Error(j.error || 'Please log in.'); }
+  if (r.status === 401 && path !== '/api/login') { me = null; clearInterval(timer); renderLogin('', j.upgraded); throw new Error(j.error || 'Please sign in.'); }
   if (r.status === 403 && (j.ownerSetup || j.mustChange)) { boot(); throw new Error(j.error); }
   if (r.status === 403) noAccessDialog(j);
   if (!r.ok || j.success === false) { const e = new Error(j.error || `HTTP ${r.status}`); e.data = j; throw e; }
+  markLive();   // the Live pill, as in the panel
   return j;
 }
 const get = p => api(p), post = (p, body = {}) => api(p, { method: 'POST', body });
 
-// ---- sign in, first owner login, password change -------------------------------------------------
-function authCard(inner) {
+// ---- sign in (the panel's login card, with a user name and password) ------------------------------------
+function loginCard(inner) {
   clearInterval(timer);
   $('#app').innerHTML = `<div class="login-wrap"><div class="card login">
-    <div class="brand">${LOGO}<span>Server Admin</span></div>${inner}</div></div>`;
+    <div class="brand">${LOGO}<span>RVClient Server Admin</span></div>${inner}</div></div>`;
 }
-function renderLogin(err = '', upgraded = false) {
-  authCard(`<p class="muted" style="margin:0">Your Rumbleverse server's control panel</p>
-    ${upgraded ? `<div class="alert warn" style="margin:18px 0 0;text-align:left">${ic('info')}<span>This panel now has a user name and password for each person. The old single password no longer works: on the server, run <b>rv owner-password</b> for the owner's one-time login.</span></div>` : ''}
-    ${err ? `<div class="alert bad" style="margin:18px 0 0;text-align:left">${ic('warn')}<span>${esc(err)}</span></div>` : ''}
-    <form id="flogin">
-      <label class="field"><span>User name</span><input id="lu" autocomplete="username" required></label>
+function renderLogin(msg = '', upgraded = false) {
+  loginCard(`<p class="muted" style="margin:0">Your Rumbleverse server's control panel</p>
+    ${upgraded ? `<div class="alert warn" style="margin:20px 0 0;text-align:left">${ic('info')}<span>This panel now has a user name and password for each person. The old single password no longer works - on the server, run <b>rv owner-password</b> for the owner's one-time sign-in.</span></div>` : ''}
+    ${msg ? `<div class="alert bad" style="margin:20px 0 0;text-align:left">${ic('warn')}<span>${esc(msg)}</span></div>` : ''}
+    <form id="flogin"><label class="field"><span>User name</span><input id="lu" autocomplete="username" required></label>
       <label class="field"><span>Password</span><input id="lp" type="password" autocomplete="current-password" required></label>
-      <button class="btn primary" type="submit">${ic('user')} Sign in</button>
-    </form>
-    <p class="dim small" style="margin:14px 0 0">First time? On the server run <span class="mono">rv owner-password</span> (Linux: podman exec rvserver rv owner-password) and sign in as <b>owner</b> with the one-time password.</p>`);
+      <button class="btn primary" id="loginbtn" type="submit">${ic('user')} Sign in</button></form>
+    <p class="dim small" style="margin:14px 0 0">First time? On the server run <span class="mono">rv owner-password</span> and sign in as <b>owner</b> with the one-time password it shows.</p>`);
   $('#lu').focus();
   $('#flogin').onsubmit = async e => {
     e.preventDefault();
-    try { await post('/api/login', { username: $('#lu').value.trim(), password: $('#lp').value }); boot(); }
-    catch (x) { renderLogin(x.message); }
+    try { await post('/api/login', { username: $('#lu').value.trim(), password: $('#lp').value }); boot(); } catch (x) { renderLogin(x.message); }
   };
 }
-function renderOwnerSetup(err = '') {
-  authCard(`<h2 style="margin:6px 0 4px">Welcome, owner</h2>
-    <p class="muted" style="margin:0">The one-time password worked. Choose the user name and password you'll sign in with from now on - the one-time password then stops working.</p>
-    ${err ? `<div class="alert bad" style="margin:18px 0 0;text-align:left">${ic('warn')}<span>${esc(err)}</span></div>` : ''}
-    <form id="fown">
-      <label class="field"><span>Your user name</span><input id="ou" autocomplete="username" required minlength="3" maxlength="32" placeholder="e.g. rfoster"></label>
-      <label class="field"><span>Your password (10+ characters)</span><input id="op" type="password" autocomplete="new-password" required minlength="10"></label>
+function renderOwnerSetup(msg = '') {
+  loginCard(`<p class="muted" style="margin:0">Welcome, owner - the one-time password worked</p>
+    ${msg ? `<div class="alert bad" style="margin:20px 0 0;text-align:left">${ic('warn')}<span>${esc(msg)}</span></div>` : ''}
+    <form id="fown"><label class="field"><span>Choose your user name</span><input id="ou" autocomplete="username" required minlength="3" maxlength="32"></label>
+      <label class="field"><span>Choose your password (10+ characters)</span><input id="op" type="password" autocomplete="new-password" required minlength="10"></label>
       <label class="field"><span>Password again</span><input id="op2" type="password" autocomplete="new-password" required minlength="10"></label>
-      <button class="btn primary" type="submit">${ic('check')} Create my login</button>
-    </form>`);
+      <button class="btn primary" id="loginbtn" type="submit">${ic('check')} Create my sign-in</button></form>
+    <p class="dim small" style="margin:14px 0 0">You sign in with these from now on. The one-time password stops working.</p>`);
   $('#ou').focus();
   $('#fown').onsubmit = async e => {
     e.preventDefault();
     if ($('#op').value !== $('#op2').value) return renderOwnerSetup('The two passwords are different.');
-    try { await post('/api/owner-setup', { username: $('#ou').value.trim(), password: $('#op').value }); toast('Your login is ready'); boot(); }
-    catch (x) { renderOwnerSetup(x.message); }
+    try { await post('/api/owner-setup', { username: $('#ou').value.trim(), password: $('#op').value }); toast('Your sign-in is ready'); boot(); } catch (x) { renderOwnerSetup(x.message); }
   };
 }
-function passwordForm(id) {
-  return `<form id="${id}">
-    <label class="field"><span>Current password</span><input id="pc" type="password" autocomplete="current-password" required></label>
-    <label class="field"><span>New password (10+ characters)</span><input id="pn" type="password" autocomplete="new-password" required minlength="10"></label>
-    <label class="field"><span>New password again</span><input id="pn2" type="password" autocomplete="new-password" required minlength="10"></label>
-    <button class="btn primary" type="submit" style="margin-top:16px">${ic('check')} Change password</button></form>`;
-}
+const passwordFields = () => `<label class="field"><span>Current password</span><input id="pc" type="password" autocomplete="current-password" required></label>
+  <label class="field"><span>New password (10+ characters)</span><input id="pn" type="password" autocomplete="new-password" required minlength="10"></label>
+  <label class="field"><span>New password again</span><input id="pn2" type="password" autocomplete="new-password" required minlength="10"></label>`;
 async function submitPassword(after) {
   if ($('#pn').value !== $('#pn2').value) return toast('The two new passwords are different', true);
   try { await post('/api/password', { current: $('#pc').value, next: $('#pn').value }); toast('Password changed - your other sign-ins were ended'); after(); }
   catch (x) { toast(x.message, true); }
 }
 function renderForcedPassword() {
-  authCard(`<h2 style="margin:6px 0 4px">Choose your own password</h2>
-    <p class="muted" style="margin:0">You signed in with a starting password from the owner. Replace it before you continue.</p>${passwordForm('fpw')}`);
+  loginCard(`<p class="muted" style="margin:0">Choose your own password - you signed in with a starting password</p>
+    <form id="fpw">${passwordFields()}<button class="btn primary" id="loginbtn" type="submit">${ic('check')} Change password</button></form>`);
   $('#pc').focus();
   $('#fpw').onsubmit = e => { e.preventDefault(); submitPassword(boot); };
 }
 
-// ---- No access (403) ----------------------------------------------------------------------------
-const permInfo = id => perms.find(p => p.id === id) || (id === 'team' ? { label: 'Team & Roles', desc: 'Only the server owner manages the team.' } : null);
+// ---- No access (403), as in the rVclient admin panel ------------------------------------------------
+const permInfo = id => (me?.permissions || []).find(p => p.id === id) || (id === 'owner' ? { label: 'Owner only', desc: 'Only the server owner can do this.' } : null);
+function noAccessText(missing) {
+  const list = (Array.isArray(missing) ? missing : [missing]).filter(Boolean);
+  return list.map(id => { const p = permInfo(id); return `<div class="perm"><b>${esc(p?.label || id)}</b>${p?.desc ? `<span class="dim small">${esc(p.desc)}</span>` : ''}</div>`; }).join('');
+}
+let noAccessOpen = false;
 function noAccessDialog(j) {
   noAccessAt = Date.now();
-  const p = j.missing ? permInfo(j.missing) : null;
-  dialog({ title: '403: No access', icon: 'shield', danger: true, confirm: 'OK', cancel: '',
-    html: `<div class="noaccess" style="margin:0;max-width:none;text-align:left">${p ? `<div class="perm"><b>${esc(p.label)}</b><span class="dim small">${esc(p.desc || '')}</span></div>` : `<p>${esc(j.error || 'Your role does not allow this.')}</p>`}
-      <p class="small dim" style="margin:12px 0 0">Your role: <b>${esc(me?.roleName || me?.role || '?')}</b>. Ask the server owner to add it to your role in Team &amp; Roles.</p></div>` });
-  get('/api/me').then(r => { if (me) me.perms = r.me.perms; }).catch(() => {});
+  if (noAccessOpen) return;
+  noAccessOpen = true;
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="nat">
+    <div class="m-head"><div class="m-ic danger">${ic('shield')}</div><div class="grow"><h3 id="nat">403: No access</h3><p>${esc(j.missing ? "Your role doesn't allow this." : (j.error || "Your role doesn't allow this."))}</p></div></div>
+    <div class="noaccess" style="margin:0;max-width:none;text-align:left">${j.missing ? noAccessText(j.missing === 'team' ? 'owner' : j.missing) : ''}
+      <p class="small dim" style="margin:12px 0 0">Your role: <b>${esc(me?.roleName || me?.role || '?')}</b>. Ask the server owner to add it to your role in Team &amp; Roles.</p></div>
+    <div class="modal-acts"><button class="btn primary" data-ok>OK</button></div></div>`;
+  const done = () => { back.remove(); noAccessOpen = false; document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape' || e.key === 'Enter') done(); };
+  back.addEventListener('mousedown', e => { if (e.target === back) done(); });
+  back.querySelector('[data-ok]').onclick = done;
+  document.addEventListener('keydown', key);
+  document.body.appendChild(back);
+  back.querySelector('[data-ok]').focus();
 }
-function noAccessView(v) {
-  const p = permInfo(v.need);
-  return `<div class="card noaccess"><div class="card-b"><div class="e-ic" style="margin:0 auto">${ic('shield')}</div><div class="code">403</div>
-    <h2 style="margin:0">You don't have access to ${esc(v.label)}</h2><p class="dim" style="margin:8px 0 0">It needs this permission:</p>
-    ${p ? `<div class="perm"><b>${esc(p.label)}</b><span class="dim small">${esc(p.desc || '')}</span></div>` : ''}
-    <p class="small dim" style="margin:14px 0 0">Your role: <b>${esc(me.roleName || me.role)}</b>. Ask the server owner to add it in Team &amp; Roles - then reload this page.</p>
-    <div class="acts"><button class="btn primary" data-go="dashboard">${ic('home')} Dashboard</button></div></div></div>`;
+function noAccessView(target) {
+  const need = target?.need === 'team' ? 'owner' : target?.need;
+  return `<div class="card noaccess"><div class="card-b">
+    <div class="e-ic" style="margin:0 auto">${ic('shield')}</div>
+    <div class="code">403</div><h2 style="margin:0">You don't have access to ${esc(target?.label || 'this page')}</h2>
+    <p class="dim" style="margin:8px 0 0">It needs this permission:</p>${noAccessText(need)}
+    <p class="small dim" style="margin:14px 0 0">Your role: <b>${esc(me?.roleName || me?.role || '?')}</b>. Ask the server owner to add it to your role in Team &amp; Roles - then reload this page.</p>
+    <div class="acts"><button class="btn primary" data-goto="dashboard">${ic('home')} Dashboard</button></div>
+  </div></div>`;
 }
 
-// ---- shell -------------------------------------------------------------------------------------------
+// ---- shell (the panel's sidebar + top bar) ---------------------------------------------------------
 const VIEWS = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'home', need: 'view', group: 'Server' },
-  { id: 'servers', label: 'Servers', icon: 'servers', need: 'view', group: 'Server' },
-  { id: 'updates', label: 'Updates', icon: 'cloud', need: 'view', group: 'Server' },
-  { id: 'logs', label: 'Logs', icon: 'doc', need: 'logs', group: 'Server' },
-  { id: 'team', label: 'Team & Roles', icon: 'users', need: 'team', group: 'Administration' },
-  { id: 'audit', label: 'Audit Log', icon: 'shield', need: 'audit', group: 'Administration' },
+  { id: 'dashboard', label: 'Dashboard', icon: 'home', need: 'servers.view', group: 'Overview' },
+  { id: 'help', label: 'Getting started', icon: 'info', group: 'Overview' },
+  { id: 'servers', label: 'Servers', icon: 'servers', need: 'servers.view', group: 'Servers' },
+  { id: 'logs', label: 'Logs', icon: 'doc', need: 'servers.logs', group: 'Servers' },
+  { id: 'admins', label: 'Team & Roles', icon: 'shield', need: 'team', group: 'Administration' },
+  { id: 'audit', label: 'Audit Log', icon: 'doc', need: 'audit.view', group: 'Administration' },
   { id: 'account', label: 'My account', icon: 'user', group: 'Administration' },
 ];
 const viewOf = id => VIEWS.find(v => v.id === id) || VIEWS[0];
+const canView = v => !v.need || (v.need === 'team' ? me.role === 'owner' : can(v.need));
 function shell() {
-  const views = VIEWS.filter(v => !v.need || can(v.need));
+  const views = VIEWS.filter(canView);
   const groups = [...new Set(views.map(v => v.group))];
-  $('#app').innerHTML = `<div class="app ${pref.get('sidebar', '') === 'collapsed' ? 'collapsed' : ''}" id="shell">
+  const collapsed = pref.get('sidebar', '') === 'collapsed';
+  $('#app').innerHTML = `<div class="app ${collapsed ? 'collapsed' : ''}" id="shell">
     <aside class="sb" aria-label="Main navigation">
-      <div class="sb-head"><div class="brand">${LOGO}<div class="brand-text">Server<small>Admin</small></div></div>
+      <div class="sb-head"><div class="brand">${LOGO}<div class="brand-text">RVClient<small>Server Admin</small></div></div>
         <button class="iconbtn sb-collapse" id="sbtoggle" style="margin-left:auto" title="Collapse sidebar" aria-label="Collapse sidebar">${ic('sidebar')}</button></div>
       <nav class="sb-nav">${groups.map(g => `<div class="nav-group"><div class="nav-label">${g}</div>
-        ${views.filter(v => v.group === g).map(v => `<button class="nav" data-v="${v.id}" title="${v.label}">${ic(v.icon)}<span class="lbl">${v.label}</span></button>`).join('')}</div>`).join('')}
+        ${views.filter(v => v.group === g).map(v => `<button class="nav" data-v="${v.id}" title="${v.label}">${ic(v.icon)}<span class="lbl">${v.label}</span></button>`).join('')}
+        </div>`).join('')}
         <button class="nav sb-expand" id="sbexpand" title="Expand sidebar">${ic('sidebar')}</button></nav>
-      <div class="sb-foot"><div class="me"><div class="avatar" aria-hidden="true">${esc((me.name || '?')[0].toUpperCase())}</div>
-        <div class="who"><b title="${esc(me.name)}">${esc(me.name)}</b><span class="badge accent">${esc(me.roleName || me.role)}</span></div>
+      <div class="sb-foot"><div class="me"><div class="avatar" aria-hidden="true">${esc((me.name || '?').trim()[0]?.toUpperCase() || '?')}</div>
+        <div class="who"><b title="${esc(me.name)}">${esc(me.name)}</b><span class="badge accent">${esc(me.roleName || ROLE_NAME[me.role] || me.role)}</span></div>
         <button class="iconbtn" id="logout" title="Sign out" aria-label="Sign out">${ic('logout')}</button></div></div>
     </aside>
     <div class="scrim" id="scrim"></div>
@@ -706,10 +974,11 @@ function shell() {
         <button class="iconbtn mobile-only" id="navopen" aria-label="Open navigation">${ic('menu')}</button>
         <div class="crumbs" id="crumbs"></div>
         <div class="top-acts">
+          <span class="live" id="live" title="The panel refreshes every 5 seconds"><span class="dot"></span><span class="lt">Connecting...</span></span>
           <button class="iconbtn" id="theme" title="Switch light / dark" aria-label="Switch light or dark theme">${ic(document.documentElement.dataset.theme === 'light' ? 'moon' : 'sun')}</button>
         </div>
       </header>
-      ${!secure && !local ? `<div class="alert bad" style="margin:12px 24px 0">${ic('warn')}<span><b>Not secure:</b> this page reached you over plain HTTP, so your password can be read on the way. Use a Cloudflare Tunnel or an SSH tunnel (README: Securing the admin panel).</span></div>` : ''}
+      ${!secure && !local ? `<div class="alert bad" style="margin:16px 24px 0">${ic('warn')}<span><b>Not secure:</b> this page reached you over plain HTTP, so your password can be read on the way. Use a Cloudflare Tunnel, an SSH tunnel or HTTPS (Getting started).</span></div>` : ''}
       <main id="main" class="content"></main>
     </div></div>`;
   const shellEl = $('#shell');
@@ -721,298 +990,420 @@ function shell() {
   $('#scrim').onclick = () => shellEl.classList.remove('nav-open');
   $('#theme').onclick = () => {
     const t = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-    document.documentElement.dataset.theme = t; pref.set('theme', t); $('#theme').innerHTML = ic(t === 'light' ? 'moon' : 'sun');
+    document.documentElement.dataset.theme = t; pref.set('theme', t);
+    $('#theme').innerHTML = ic(t === 'light' ? 'moon' : 'sun');
   };
-  $('#logout').onclick = async () => { await post('/api/logout').catch(() => {}); me = null; renderLogin(); };
+  $('#logout').onclick = async () => {
+    if (!await dialog({ title: 'Sign out?', message: 'You can sign in again at any time.', confirm: 'Sign out', icon: 'logout' })) return;
+    await post('/api/logout').catch(() => {}); me = null; renderLogin();
+  };
+  document.addEventListener('click', e => { if (!e.target.closest('.menu')) document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); shellEl.classList.remove('nav-open'); } });
 }
+let noAccessFor = null;
 function go(v) {
-  if (location.hash.slice(1) !== v) { location.hash = v; return; }
-  view = VIEWS.some(x => x.id === v) ? v : 'dashboard';
-  show();
+  const target = VIEWS.find(x => x.id === v) || VIEWS[0];
+  if (location.hash.slice(1) !== target.id) { location.hash = target.id; return; }
+  if (!canView(target)) { noAccessFor = target; view = '403'; return show(); }
+  view = target.id; show(); window.scrollTo(0, 0);
 }
-window.addEventListener('hashchange', () => { if (me && !me.mustChange) go(location.hash.slice(1) || 'dashboard'); });
-document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
-
+window.addEventListener('hashchange', () => { if (me && !me.mustChange && !me.ownerSetup) go(location.hash.slice(1) || 'dashboard'); });
 function show() {
+  const navOn = view;
+  document.querySelectorAll('[data-v]').forEach(b => { b.classList.toggle('on', b.dataset.v === navOn); b.setAttribute('aria-current', b.dataset.v === navOn ? 'page' : 'false'); });
   clearInterval(timer);
+  if (view === '403') {
+    $('#crumbs').innerHTML = `<span>Panel</span>${ic('chev')}<b>No access</b>`;
+    $('#main').innerHTML = noAccessView(noAccessFor); bind($('#main')); return;
+  }
   const v = viewOf(view);
-  document.querySelectorAll('[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === v.id));
   $('#crumbs').innerHTML = `<span>${esc(v.group)}</span>${ic('chev')}<b>${esc(v.label)}</b>`;
-  document.title = `${v.label} · Server Admin`;
-  if (v.need && !can(v.need)) { $('#main').innerHTML = noAccessView(v); return; }
-  const draw = { dashboard: drawDashboard, servers: drawServers, updates: drawUpdates, logs: drawLogs, team: drawTeam, audit: drawAudit, account: drawAccount }[v.id];
-  $('#main').innerHTML = `<div class="card"><div class="card-b dim">Loading...</div></div>`;
-  draw();
-  if (v.id === 'dashboard' || v.id === 'servers') timer = setInterval(() => { if (!document.querySelector('.modal-back')) draw(true); }, 5000);
+  document.title = `${v.label} · RVClient Server Admin`;
+  $('#main').innerHTML = skeleton();
+  if (view === 'admins') return loadTeam();
+  if (view === 'audit') return loadAudit();
+  if (view === 'logs') return drawLogs();
+  if (view === 'account') return drawAccount();
+  if (view === 'help') { $('#main').innerHTML = helpView(); bind($('#main')); return; }
+  refresh(true); timer = setInterval(refresh, 5000);
 }
 
-// ---- data ---------------------------------------------------------------------------------------
-async function loadStatus() { st = await get('/api/status'); return st; }
-async function loadNode(force) {
-  if (!force && nodeInfo && Date.now() - nodeInfo.at < 60000) return nodeInfo;
-  try { nodeInfo = { ...(await get('/api/node')), at: Date.now() }; } catch (e) { nodeInfo = { error: e.message, at: Date.now() }; }
-  return nodeInfo;
+// ---- the box as the panel's "node" (so the panel's own box card, mode chips and update line show it) --------------
+const CONFIG_OF = { solo: 'battleroyale-solo', duos: 'battleroyale-duo', trios: 'battleroyale-trio', squads: 'battleroyale-quad', playground: 'playground-playground' };
+function nodeFrom(s, ni) {
+  const n = s.node, edition = n.edition || '';
+  const status = edition === 'private' ? 'private' : (ni?.node?.status || 'approved');
+  const up = s.supervisor?.state === 'running';
+  return { id: n.nodeId || 'this-box', name: n.name || 'This server', status, owner: edition === 'private' ? 'private' : 'community', official: false,
+    region: n.regionName ? `${n.regionName}` : (n.region || ''), publicIp: n.publicIp || '', lastSeen: up ? Date.now() : 0,
+    agentVersion: s.supervisor ? `supervisor ${s.supervisor.state}${s.supervisor.upSec ? ' · up ' + fmtUp(s.supervisor.upSec) : ''}` : '',
+    contact: '', serverVersion: n.kitVersion || ni?.localVersion || '', update: ni?.update || null, network: null, regionCheck: null,
+    statusReason: ni?.node?.reason || ni?.node?.statusReason || '',
+    health: { servers: s.instances.map(i => ({ id: i.id, restarts: i.restarts, crashes: i.crashes })) },
+    servers: s.instances.map(i => ({ instance: i.id, config: CONFIG_OF[i.mode] || i.mode, port: i.port, mode: i.mode,
+      label: `${MODE_NAMES[i.mode] || i.label}${i.spare ? ` + Zero Wait spare (${i.spare.players} on port ${i.spare.port})` : ''}`,
+      alive: !!(i.running && i.heartbeat), joinable: i.joinable !== false && !!(i.running && i.heartbeat),
+      players: (i.players ?? 0) + (i.spare?.players ?? 0), flow: null, faults: null, off: !i.modeOn, boxOff: !i.modeOn, running: i.running })) };
 }
-function stateOf(i) {
-  if (!i.running) return i.modeOff ? ['Off', ''] : i.relaunchPending ? ['Restarting', 'warn'] : i.want === 'stopped' ? ['Stopped', ''] : ['Down', 'bad'];
-  if (i.closeAfterMatch) return ['Closing after match', 'warn'];
-  return i.heartbeat ? (i.joinable === false ? ['Up - not joinable yet', 'warn'] : ['Online', 'ok']) : ['Booting', 'warn'];
+const fmtUp = s => !s ? '-' : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`;
+const gb = mb => mb == null ? '-' : `${(mb / 1024).toFixed(1)} GB`;
+const typing = () => { const a = document.activeElement; return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') && !!a.closest('#main'); };
+async function refresh(force) {
+  try {
+    st = await get('/api/status');
+    if (!nodeInfo || Date.now() - nodeInfo.at > 60000) { try { nodeInfo = { ...(await get('/api/node')), at: Date.now() }; } catch (e) { nodeInfo = { error: e.message, at: Date.now() }; } }
+    loaded = true; markLive();
+  } catch (e) {
+    if (!me) return;
+    loadError = e.message || 'request failed'; setLive();
+    if (!loaded) $('#main').innerHTML = emptyState("Can't reach the server", esc(loadError) + ' - the panel keeps retrying every 5 seconds.', 'cloud');
+    return;
+  }
+  if (!st.configured) return drawSetup(force);
+  const node = nodeFrom(st, nodeInfo);
+  cache = { nodes: [node], modes: Object.fromEntries(st.instances.map(i => [i.mode, !!i.modeOn])),
+    serverRelease: nodeInfo?.latestServerVersion || '', ourRelease: '', serverUpdates: { source: 'backend' } };
+  if (!force && (document.querySelector('.menu.open') || document.querySelector('.modal-back') || typing())) return;
+  if (!['dashboard', 'servers'].includes(view)) return;
+  const y = window.scrollY;
+  $('#main').innerHTML = view === 'dashboard' ? dashboardView() : serversView();
+  window.scrollTo(0, y);
+  bind($('#main'));
+  if (view === 'dashboard' && can('audit.view')) loadRecent();
 }
-const reviewBadge = s => /approved|live|active|private/i.test(s) ? 'ok' : /pending|review|waiting/i.test(s) ? 'warn' : /denied|blocked|removed/i.test(s) ? 'bad' : '';
 
-// ---- Dashboard ------------------------------------------------------------------------------------
-async function drawDashboard(quiet) {
-  try { await loadStatus(); } catch (e) { if (!quiet) $('#main').innerHTML = emptyState("Can't reach the server", esc(e.message), 'cloud'); return; }
-  if (!st.configured) return drawSetup(quiet);
-  const n = st.node, y = st.system, node = await loadNode();
-  const inst = st.instances, on = inst.filter(i => i.modeOn), up = inst.filter(i => i.running && i.heartbeat && i.joinable !== false);
-  const players = inst.reduce((a, i) => a + (i.players || 0) + (i.spare?.players || 0), 0);
-  const status = node?.node?.status || (node?.error ? 'backend unreachable' : '-');
-  const newer = node?.latestServerVersion && node.latestServerVersion !== node.localVersion;
-  const sup = st.supervisor;
-  $('#main').innerHTML = `${pageHead(n.name || 'Your server', `${esc(n.edition === 'private' ? 'Private server' : 'Community server')} · ${esc(n.regionName || n.region || '')} · ${esc(n.publicIp || '')}`,
-      can('servers.restart') ? `<button class="btn" id="rall">${ic('restart')} Restart all modes</button>` : '')}
+// ---- Dashboard (the panel's dashboard, for one box) ---------------------------------------------------
+function attentionItems() {
+  const items = [], n = cache.nodes[0];
+  if (!n) return items;
+  const down = n.servers.filter(s => !s.off && !s.alive);
+  if (st.supervisor?.state !== 'running') items.push(['bad', 'power', 'Game servers are stopped', 'Start them on Servers', 'Open', 'servers']);
+  else if (down.length) items.push(['bad', 'servers', `${down.length} server${down.length === 1 ? '' : 's'} down or booting`, down.map(s => MODE_NAMES[s.mode] || s.instance).join(', '), 'Open', 'servers']);
+  const crashes = (n.health?.servers || []).reduce((a, s) => a + (s.crashes || 0), 0);
+  if (crashes) items.push(['warn', 'warn', `${crashes} crash${crashes === 1 ? '' : 'es'} since the supervisor started`, 'See Logs for the game server', 'Logs', 'logs']);
+  if (behind(n)) items.push(['warn', 'cloud', `Server kit ${cache.serverRelease} available`, `This server runs ${n.serverVersion || 'an older one'} - it installs by itself once the servers are empty`, 'Open', 'servers']);
+  if (n.update && (n.update.state === 'failed' || n.update.state === 'rolled-back')) items.push(['bad', 'cloud', `Update ${n.update.state}`, n.update.message || '', 'Logs', 'logs']);
+  if (/denied|blocked/.test(n.status)) items.push(['bad', 'ban', `This server is ${n.status}`, n.statusReason || 'See the reason from the rVclient admins', '', '']);
+  if (n.status === 'pending') items.push(['warn', 'bell', 'Waiting for approval by the rVclient admins', 'Community servers go live in matchmaking once approved', '', '']);
+  const sys = st.system || {};
+  if (sys.memAvailMb != null && sys.memAvailMb < 1500) items.push(['warn', 'activity', `Only ${gb(sys.memAvailMb)} of memory free`, 'A mode or a Zero Wait spare may not start', '', '']);
+  return items;
+}
+function dashboardView() {
+  const n = cache.nodes[0], servers = n.servers, sys = st.system || {};
+  const on = servers.filter(s => !s.off), online = on.filter(s => s.alive).length;
+  const players = servers.reduce((a, s) => a + (s.players || 0), 0);
+  const pct = on.length ? Math.round(online / on.length * 100) : 0;
+  const items = attentionItems();
+  return `${pageHead(`Welcome back, ${me.name}`, `${esc(n.name)} - live overview, refreshes every 5 seconds.`)}
+    ${pref.get('helpSeen', '') ? '' : `<div class="alert info">${ic('info')}<span><b>New here?</b> Read <a href="#help">Getting started</a> - what your role can do, and how to keep this panel private.</span></div>`}
     <div class="kpis">
-      <div class="kpi"><div class="k-top"><span class="k-ic ok">${ic('servers')}</span>Modes online</div><b>${up.length} <small>/ ${on.length}</small></b>
-        <div class="bar" aria-hidden="true"><i style="width:${on.length ? Math.round(up.length / on.length * 100) : 0}%"></i></div></div>
-      <div class="kpi"><div class="k-top"><span class="k-ic">${ic('users')}</span>Players</div><b>${players}</b><span class="k-sub">on this server now</span></div>
-      <div class="kpi"><div class="k-top"><span class="k-ic">${ic('activity')}</span>Memory available</div><b>${gb(y.memAvailMb)}</b><span class="k-sub">of ${gb(y.memTotalMb)} · load ${esc((y.load || []).join(' / '))}</span></div>
-      <div class="kpi click" data-go="updates" tabindex="0" role="button"><div class="k-top"><span class="k-ic ${newer ? 'warn' : 'ok'}">${ic('cloud')}</span>Server kit</div>
-        <b>${esc(n.kitVersion || '-')}</b><span class="k-sub">${newer ? `${esc(node.latestServerVersion)} available` : 'Up to date'}</span></div>
+      <div class="kpi"><div class="k-top"><span class="k-ic ok">${ic('servers')}</span>Servers online</div><b>${online} <small>/ ${on.length}</small></b>
+        <div class="bar" aria-hidden="true"><i style="width:${pct}%"></i></div></div>
+      <div class="kpi"><div class="k-top"><span class="k-ic">${ic('users')}</span>Players in game</div><b>${players}</b><span class="k-sub">on this server</span></div>
+      <div class="kpi"><div class="k-top"><span class="k-ic">${ic('activity')}</span>Memory free</div><b>${gb(sys.memAvailMb)}</b><span class="k-sub">of ${gb(sys.memTotalMb)} · load ${esc((sys.load || []).join(' / '))}</span></div>
+      <div class="kpi click" data-goto="servers" tabindex="0" role="button"><div class="k-top"><span class="k-ic ${behind(n) ? 'warn' : 'ok'}">${ic('cloud')}</span>Server kit</div>
+        <b class="${behind(n) ? 'warn-t' : ''}">${esc(n.serverVersion || '-')}</b><span class="k-sub">${behind(n) ? `${esc(cache.serverRelease)} available` : 'Up to date'}</span></div>
     </div>
-    <div class="grid2">
-      <div class="card"><div class="card-h"><div class="grow"><h2>This server</h2><p>Its registration with rVclient.</p></div><span class="badge ${reviewBadge(status)}">${esc(status)}</span></div>
-        <div class="card-b"><div class="kv">
-          <div><small>Node</small><b class="mono">${esc(n.nodeId || '-')}</b></div><div><small>Kind</small><b>${esc(n.edition || '-')}</b></div>
-          <div><small>Region</small><b>${esc(n.regionName ? `${n.regionName} (${n.region})` : (n.region || '-'))}</b></div><div><small>Address</small><b class="mono">${esc(n.publicIp || '-')}</b></div>
-          <div><small>All servers</small><b>${esc(sup.state)}${sup.upSec ? ` · ${fmtUp(sup.upSec)}` : ''}</b></div><div><small>Disk free</small><b>${y.disk ? `${y.disk.freeGb} of ${y.disk.totalGb} GB` : '-'}</b></div>
-        </div>${node?.node?.reason || node?.node?.statusReason ? `<div class="alert warn" style="margin:14px 0 0">${ic('info')}<span>${esc(node.node.reason || node.node.statusReason)}</span></div>` : ''}
-        ${sup.pendingRestart ? `<p class="small dim" style="margin:12px 0 0">All servers restart once they're empty (a supervisor update).</p>` : ''}
-        ${can('servers.restart') ? `<div class="srv-acts" style="margin-top:14px">${sup.state === 'stopped' ? `<button class="btn sm primary" data-sup="start">${ic('play')} Start all servers</button>`
-          : `<button class="btn sm" data-sup="restart">${ic('restart')} Restart supervisor</button><button class="btn sm danger" data-sup="stop">${ic('power')} Stop all servers</button>`}</div>` : ''}</div></div>
-      <div class="card"><div class="card-h"><div class="grow"><h2>Modes</h2><p>Each mode is its own game server.</p></div><button class="btn sm" data-go="servers">${ic('servers')} Manage</button></div>
-        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Mode</th><th>State</th><th>Players</th><th>Up</th></tr></thead><tbody>
-        ${inst.map(i => { const [t, c] = stateOf(i); return `<tr><td><b>${esc(i.label)}</b><span class="sub">port ${i.port}</span></td>
-          <td><span class="state"><span class="dot ${c}"></span> ${esc(t)}</span></td><td class="num">${(i.players ?? 0) + (i.spare?.players ?? 0)}</td><td>${fmtUp(i.uptimeSec)}</td></tr>`; }).join('')
-          || `<tr><td colspan="4" class="dim">${esc(st.supError || 'No servers running.')}</td></tr>`}</tbody></table></div></div>
-    </div>`;
-  const ra = $('#rall'); if (ra) ra.onclick = async () => { if (await dialog({ title: 'Restart every running mode?', message: 'Players on them are disconnected.', danger: true, confirm: 'Restart all', icon: 'restart' })) act(() => post('/api/restart-all'), 'Restarting all modes'); };
-  document.querySelectorAll('[data-sup]').forEach(b => b.onclick = async () => {
-    const a = b.dataset.sup;
-    if (a !== 'start' && !await dialog({ title: a === 'stop' ? 'Stop all game servers?' : 'Restart the supervisor?', danger: a === 'stop', icon: a === 'stop' ? 'power' : 'restart',
-      message: a === 'stop' ? 'They stay down until you start them again. Players are disconnected.' : 'Every game server restarts (needed after some kit updates). Players are disconnected.', confirm: a === 'stop' ? 'Stop all' : 'Restart' })) return;
-    act(() => post(`/api/supervisor/${a}`), a === 'start' ? 'Starting all servers' : a === 'stop' ? 'Stopping all servers' : 'Restarting the supervisor');
-  });
+    <div class="grid2" style="margin-bottom:18px">
+      <div class="card"><div class="card-h"><div class="grow"><h2>Needs attention</h2><p>Problems and decisions on this server.</p></div>
+          ${items.length ? `<span class="badge ${items.some(i => i[0] === 'bad') ? 'bad' : 'warn'}">${items.length}</span>` : ''}</div>
+        ${items.length ? `<ul class="alist">${items.map(([cls, icon, title, sub, btn, target]) => `<li>
+            <span class="a-ic ${cls}">${ic(icon)}</span><div class="grow"><b>${esc(title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>
+            ${btn ? `<button class="btn sm" data-goto="${target}">${btn}</button>` : ''}</li>`).join('')}</ul>`
+          : emptyState('All systems normal', 'Every mode that is on is running, and the server kit is up to date.', 'check')}</div>
+      <div class="card"><div class="card-h"><div class="grow"><h2>Modes</h2><p>Each mode is its own game server.</p></div></div>
+        <div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Mode</th><th>State</th><th>Players</th><th>Port</th></tr></thead><tbody>
+          ${servers.map(s => { const [c, t] = serverState(s); return `<tr><td><b>${esc(MODE_NAMES[s.mode] || s.instance)}</b></td>
+            <td data-label="State"><span class="state"><span class="dot ${c}"></span> ${t}</span></td>
+            <td class="num" data-label="Players">${s.players}</td><td class="num" data-label="Port">${s.port}</td></tr>`; }).join('')}
+          </tbody></table></div></div>
+    </div>
+    ${modesCard()}
+    ${can('audit.view') ? `<div class="card"><div class="card-h"><div class="grow"><h2>Recent activity</h2><p>The latest actions taken in this panel.</p></div>
+      <div class="acts"><button class="btn sm" data-goto="audit">Open audit log</button></div></div>
+      <div id="recent">${recentHtml()}</div></div>` : ''}`;
 }
-async function act(fn, okText) {
-  try { const r = await fn(); toast(r?.message || okText); setTimeout(() => show(), 800); } catch (e) { toast(e.message, true); }
+let auditCache = { at: 0, list: null };
+async function loadRecent() {
+  if (Date.now() - auditCache.at < 15000 && auditCache.list) return;
+  try { auditCache = { at: Date.now(), list: auditRows((await get('/api/audit')).entries) }; } catch { return; }
+  const r = $('#recent'); if (r) r.innerHTML = recentHtml();
+}
+const BOX_ROLE = { box: 'On the box', '-': 'Not signed in' };
+const auditRows = entries => entries.map(e => ({ at: e.at, by: { name: e.user, role: BOX_ROLE[e.role || '-'] || e.role }, action: e.action, target: e.target || '',
+  detail: [e.detail, e.ip ? `from ${e.ip}` : ''].filter(Boolean).join(' · ') }));
+
+// ---- Servers (the panel's "Our servers" page, for one box) --------------------------------------------
+function zeroWaitCard() {
+  const p = st.pairs || { available: false, reason: '', modes: [] };
+  const rows = st.instances.filter(i => !(p.kind === 'spare' && i.mode === 'playground'));
+  return `<div class="card"><div class="card-h"><div class="grow"><h2>${ic('clock')} Zero Wait</h2>
+      <p>No waiting between matches: a second server of the mode is already started, so players queue straight into the next match. It needs memory for one more server of that mode, and its port + ${p.portOffset || 100} open to players.${p.available ? '' : ` <b>Not available here: ${esc(p.reason || 'unknown')}</b>`}</p></div></div>
+    <div class="card-b"><div class="modes">${rows.map(i => { const zon = p.modes.includes(i.mode); return `<div class="mode">
+      <div class="av ${zon ? '' : 'off'}">${ic(MODE_ICON[i.mode] || 'pad')}</div>
+      <div class="grow"><b>${esc(MODE_NAMES[i.mode] || i.label)}</b><span class="${zon ? 'on-t' : 'off-t'}">${zon ? 'On' : 'Off'}</span></div>
+      ${can('servers.mode') && p.available ? `<button class="switch ${zon ? 'on' : ''}" role="switch" aria-checked="${zon}" data-pair="${i.mode}" data-on="${zon ? '0' : '1'}" title="${zon ? 'Turn off' : 'Turn on'} Zero Wait for ${esc(MODE_NAMES[i.mode] || i.mode)}" aria-label="Zero Wait for ${esc(MODE_NAMES[i.mode] || i.mode)}"></button>` : ''}
+    </div>`; }).join('')}</div></div></div>`;
+}
+function serversView() {
+  const n = cache.nodes[0];
+  boxOpenDefault = true;
+  const acts = `${can('servers.update') && behind(n) ? `<button class="btn primary" id="updatebox">${ic('play')} Put on ${esc(cache.serverRelease)}</button>` : ''}
+    ${can('servers.restart') ? (st.supervisor?.state === 'stopped' ? `<button class="btn primary" data-sup="start">${ic('play')} Start all servers</button>`
+      : `<button class="btn" id="restartallboxes">${ic('restart')} Restart all</button><button class="btn danger" data-sup="stop">${ic('power')} Stop all</button>`) : ''}`;
+  return `${pageHead('Servers', 'This server box, its game servers and controls.', acts)}
+    ${modesCard()}
+    ${zeroWaitCard()}
+    <div class="card"><div class="card-h"><div class="grow"><h2>Server box</h2><p>${esc(n.name)}${st.supError ? ` - <span class="off-t">${esc(st.supError)}</span>` : ''}</p></div>
+      <div class="acts"><span class="badge accent">${ic('tag')} Newest server kit ${esc(cache.serverRelease || '-')}</span></div></div>
+      <div class="card-b"><div class="boxes">${boxCard(n)}</div></div></div>`;
 }
 
-// ---- Servers ---------------------------------------------------------------------------------------
-async function drawServers(quiet) {
-  try { await loadStatus(); } catch (e) { if (!quiet) $('#main').innerHTML = emptyState("Can't reach the server", esc(e.message), 'cloud'); return; }
-  if (!st.configured) return drawSetup(quiet);
-  const pairs = st.pairs || { available: false, reason: 'not supported here', modes: [] };
-  $('#main').innerHTML = `${pageHead('Servers', 'One game server per mode. Switching a mode off stops an empty server at once; one with players closes after its match. Settings apply at the next restart (battle royale modes restart after every match).')}
-    <div class="srv-grid">${st.instances.map(i => {
-      const [t, c] = stateOf(i);
-      const zw = pairs.modes.includes(i.mode), zwOk = pairs.available && !(pairs.kind === 'spare' && i.mode === 'playground');
-      return `<article class="srv">
-        <div class="srv-top"><span class="dot ${c}"></span><b>${esc(i.label)}</b><span class="badge outline">port ${i.port}</span><span class="grow"></span><span class="small dim">${esc(t)}</span></div>
-        <div class="srv-stats"><div><small>Players</small><b>${(i.players ?? 0) + (i.spare?.players ?? 0)}</b></div><div><small>Up</small><b>${fmtUp(i.uptimeSec)}</b></div>
-          <div><small>Memory</small><b>${i.rssMb == null ? '-' : gb(i.rssMb)}</b></div><div><small>Restarts / crashes</small><b>${i.restarts} / <span class="${i.crashes ? 'off-t' : ''}">${i.crashes}</span></b></div></div>
-        ${i.pair ? `<div class="small dim">Zero Wait: server ${esc(i.pair.active)} active, ${esc(i.pair.waiting)} ${esc(i.pair.waitingState)}</div>` : ''}
-        ${i.spare ? `<div class="small dim">Zero Wait spare: port ${i.spare.port}, ${esc(i.spare.state)}, ${i.spare.players} player(s)</div>` : ''}
-        <div class="srv-switches">
-          <label>${can('servers.mode') ? `<button class="switch ${i.modeOn ? 'on' : ''}" role="switch" aria-checked="${i.modeOn}" data-mode="${i.mode}" data-on="${i.modeOn ? '0' : '1'}" aria-label="${esc(i.label)} on or off"></button>` : `<span class="badge ${i.modeOn ? 'ok' : ''}">${i.modeOn ? 'On' : 'Off'}</span>`} Mode on</label>
-          <label title="${esc(zwOk ? 'Zero Wait: the next match is ready the moment one ends (memory for one more server of the mode, and its port + 100 open to players)' : 'Zero Wait cannot run here: ' + (i.mode === 'playground' ? 'Playground has no matches to wait between' : pairs.reason))}">
-            ${can('servers.mode') && zwOk ? `<button class="switch ${zw ? 'on' : ''}" role="switch" aria-checked="${zw}" data-pair="${i.mode}" data-on="${zw ? '0' : '1'}" aria-label="Zero Wait for ${esc(i.label)}"></button>` : `<span class="badge">${zw ? 'On' : 'Off'}</span>`} Zero Wait</label>
-        </div>
-        <div class="srv-acts">
-          ${can('servers.restart') ? `<button class="btn sm" data-act="restart" data-id="${i.id}">${ic('restart')} Restart</button>
-            ${i.pair ? '' : i.running ? `<button class="btn sm" data-act="stop" data-id="${i.id}">${ic('power')} Stop</button>` : `<button class="btn sm primary" data-act="start" data-id="${i.id}">${ic('play')} Start</button>`}` : ''}
-          <button class="btn sm" data-set="${i.mode}">${ic('gear')} Settings</button>
-          ${can('logs') ? `<button class="btn sm ghost" data-log="${i.id}">${ic('doc')} Log</button>` : ''}
-        </div></article>`; }).join('') || emptyState('No servers', esc(st.supError || 'The supervisor is not running.'), 'servers')}</div>`;
-  document.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
-    const a = b.dataset.act, id = b.dataset.id;
-    if (a !== 'start' && !await dialog({ title: `${a === 'stop' ? 'Stop' : 'Restart'} ${id}?`, message: 'Players on it are disconnected.', danger: true, confirm: a === 'stop' ? 'Stop' : 'Restart', icon: a === 'stop' ? 'power' : 'restart' })) return;
-    act(() => post(`/api/instances/${id}/${a}`), `${a} sent to ${id}`);
-  });
-  document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => act(() => post('/api/modes', { mode: b.dataset.mode, on: b.dataset.on === '1' }), `${b.dataset.mode} switched ${b.dataset.on === '1' ? 'on' : 'off'}`));
-  document.querySelectorAll('[data-pair]').forEach(b => b.onclick = async () => {
-    const on = b.dataset.on === '1', spare = pairs.kind === 'spare', m = b.dataset.pair;
-    const q = on ? (spare ? `A second server of ${m} starts on the mode's port + ${pairs.portOffset} and takes the next players whenever the first one is busy (memory for one more server, and that port open to players).`
-        : `Its server finishes its current match, then a second server keeps the next match ready (memory for one more server).`)
-      : (spare ? 'Its second server closes after its current match.' : 'It runs as a single server again at once (players on it are disconnected).');
-    if (await dialog({ title: `Zero Wait ${on ? 'on' : 'off'} for ${m}?`, message: q, confirm: on ? 'Switch on' : 'Switch off', icon: 'clock' }))
-      act(() => post('/api/pairs', { mode: m, on }), `${m}: Zero Wait ${on ? 'on' : 'off'}`);
-  });
-  document.querySelectorAll('[data-set]').forEach(b => b.onclick = () => openSettings(b.dataset.set));
-  document.querySelectorAll('[data-log]').forEach(b => b.onclick = () => { logWhich = b.dataset.log; go('logs'); });
+// ---- actions (the panel's buttons: data-act / data-mode / data-srvset / menus / pagers) ---------------------
+function bind(root) {
+  root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); act(b.dataset); });
+  root.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode, b.dataset.on === '1'));
+  root.querySelectorAll('[data-pair]').forEach(b => b.onclick = () => setPair(b.dataset.pair, b.dataset.on === '1'));
+  root.querySelectorAll('[data-srvset]').forEach(b => b.onclick = () => settingsDialog(b.dataset.inst));
+  root.querySelectorAll('[data-menu]').forEach(b => b.onclick = e => { e.stopPropagation();
+    const m = b.parentElement, was = m.classList.contains('open');
+    document.querySelectorAll('.menu.open').forEach(x => x.classList.remove('open')); if (!was) m.classList.add('open'); });
+  root.querySelectorAll('details[data-box]').forEach(d => d.ontoggle = () => openBox.set(d.dataset.box, d.open));
+  root.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { pages[b.dataset.pg] = +b.dataset.to; (PAGERS[b.dataset.pg] || (() => {}))(); });
+  root.querySelectorAll('[data-goto]').forEach(b => { const f = () => go(b.dataset.goto); b.onclick = f; b.onkeydown = e => { if (e.key === 'Enter') f(); }; });
+  root.querySelectorAll('[data-sup]').forEach(b => b.onclick = () => supervisor(b.dataset.sup));
+  const ra = root.querySelector('#restartallboxes'); if (ra) ra.onclick = async () => {
+    if (await dialog({ title: 'Restart every running mode?', message: 'Players on them are disconnected.', danger: true, confirm: 'Restart all', icon: 'restart' }))
+      done(post('/api/restart-all'), 'Restarting all modes');
+  };
+  const ub = root.querySelector('#updatebox'); if (ub) ub.onclick = () => act({ type: 'update', ver: cache.serverRelease, act: 'cmd' });
 }
-async function openSettings(mode) {
-  let r; try { r = await get(`/api/settings/${mode}`); } catch (e) { return toast(e.message, true); }
+const PAGERS = { audit: () => renderAudit() };
+async function done(p, okText) { try { const r = await p; toast(r?.message || okText); setTimeout(() => refresh(true), 800); } catch (e) { toast(e.message, true); } }
+async function act(d) {
+  if (d.act !== 'cmd') return;
+  const t = d.type, inst = d.inst || '';
+  if (t === 'restart') {
+    if (await dialog({ title: `Restart ${inst}?`, message: 'Players on it are disconnected.', danger: true, confirm: 'Restart', icon: 'restart' }))
+      done(post(`/api/instances/${inst}/restart`), `Restart sent to ${inst}`);
+  } else if (t === 'restart-all') {
+    if (await dialog({ title: 'Restart all servers on this box?', message: 'Players on them are disconnected.', danger: true, confirm: 'Restart all', icon: 'restart' }))
+      done(post('/api/restart-all'), 'Restarting all modes');
+  } else if (t === 'mode') {
+    const sv = cache.nodes[0].servers.find(s => s.instance === inst);
+    setMode(sv?.mode || inst, d.on === '1');
+  } else if (t === 'update') {
+    if (await dialog({ title: `Install server kit ${d.ver || 'newest'}?`, message: 'Servers restart one by one once they are empty.', confirm: 'Install', icon: 'cloud' }))
+      done(post('/api/node/update'), 'Update started');
+  } else if (t === 'rollback') {
+    if (await dialog({ title: 'Roll back to the previous server kit?', danger: true, confirm: 'Roll back', icon: 'restart' }))
+      done(post('/api/node/rollback'), 'Rollback started');
+  }
+}
+async function setMode(mode, on) {
+  const name = MODE_NAMES[mode] || mode;
+  if (!await dialog({ title: `Turn ${on ? 'on' : 'off'} ${name}?`, danger: !on, icon: on ? 'play' : 'power', confirm: on ? `Turn on ${name}` : `Turn off ${name}`,
+    message: on ? 'Its server starts.' : 'An empty server stops at once; one with players closes after its match.' })) return;
+  done(post('/api/modes', { mode, on }), `${name} ${on ? 'on' : 'off'}`);
+}
+async function setPair(mode, on) {
+  const p = st.pairs || {}, spare = p.kind === 'spare', name = MODE_NAMES[mode] || mode;
+  const message = on ? (spare ? `A second server of ${name} starts on the mode's port + ${p.portOffset} and takes the next players whenever the first one is busy.` : 'Its server finishes its current match, then a second server keeps the next match ready.')
+    : (spare ? 'Its second server closes after its current match.' : 'It runs as a single server again at once (players on it are disconnected).');
+  if (await dialog({ title: `Zero Wait ${on ? 'on' : 'off'} for ${name}?`, message, confirm: on ? 'Switch on' : 'Switch off', icon: 'clock' }))
+    done(post('/api/pairs', { mode, on }), `${name}: Zero Wait ${on ? 'on' : 'off'}`);
+}
+async function supervisor(a) {
+  if (a !== 'start' && !await dialog({ title: a === 'stop' ? 'Stop all game servers?' : 'Restart the supervisor?', danger: a === 'stop', icon: a === 'stop' ? 'power' : 'restart',
+    message: a === 'stop' ? 'They stay down until you start them again. Players are disconnected.' : 'Every game server restarts. Players are disconnected.', confirm: a === 'stop' ? 'Stop all' : 'Restart' })) return;
+  done(post(`/api/supervisor/${a}`), a === 'start' ? 'Starting all servers' : a === 'stop' ? 'Stopping all servers' : 'Restarting the supervisor');
+}
+// A server's settings, in the panel's settings dialog.
+async function settingsDialog(instance) {
+  const sv = cache.nodes[0].servers.find(s => s.instance === instance);
+  if (!sv) return;
+  let r; try { r = await get(`/api/settings/${sv.mode}`); } catch (e) { return toast(e.message, true); }
   const edit = can('servers.settings');
-  const fields = r.settings.map(s => `<label class="field"><span>${esc(s.label)}</span>
-      ${s.type === 'bool' ? `<select data-key="${esc(s.key)}" ${edit ? '' : 'disabled'}>${s.unset ? '<option value="" selected>(server default)</option>' : ''}
-        <option value="true"${s.value === 'true' ? ' selected' : ''}>on</option><option value="false"${s.value === 'false' ? ' selected' : ''}>off</option></select>`
-      : `<input data-key="${esc(s.key)}" value="${esc(s.value)}"${s.unset ? ' placeholder="server default"' : ''} ${s.type === 'int' ? `type="number" min="${s.min}" max="${s.max}"` : ''} ${edit ? '' : 'disabled'}>`}
-      ${s.help ? `<span class="hint">${esc(s.help)}</span>` : ''}</label>`).join('') || '<p class="dim">No editable settings in this config.</p>';
-  const back = await dialog({ title: `${r.label} settings`, icon: 'gear', confirm: edit ? 'Save' : 'Close', cancel: edit ? 'Cancel' : '',
-    html: `<div style="max-height:55vh;overflow:auto">${fields}</div>${edit ? `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="strs"> Restart this server now (ends a match in progress)</label>` : ''}` });
-  if (!back || !edit) return;
-  const values = {};
-  back.querySelectorAll('[data-key]').forEach(i => values[i.dataset.key] = i.value);
-  act(() => post(`/api/settings/${mode}`, { values, restart: !!back.querySelector('#strs')?.checked }), 'Settings saved');
+  const field = s => {
+    const dis = edit ? '' : ' disabled';
+    const input = s.type === 'bool'
+      ? `<select data-k="${esc(s.key)}"${dis} style="width:auto">${s.unset ? '<option value="" selected>default</option>' : ''}<option value="true"${s.value === 'true' ? ' selected' : ''}>On</option><option value="false"${s.value === 'false' ? ' selected' : ''}>Off</option></select>`
+      : `<input data-k="${esc(s.key)}"${dis} value="${esc(s.value)}"${s.unset ? ' placeholder="default"' : ''} ${s.type === 'int' ? `type="number" min="${s.min}" max="${s.max}"` : ''} style="width:110px">`;
+    return `<div style="padding:10px 2px;border-bottom:1px solid var(--border)"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><b>${esc(s.label)}</b>${input}</div>
+      ${s.help ? `<div class="small dim" style="margin-top:4px">${esc(s.help)}${s.type === 'int' && s.min != null ? ` (${s.min}-${s.max})` : ''}${s.unset ? ' - not set, using the default' : ''}</div>` : ''}</div>`;
+  };
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="sst">
+    <div class="m-head"><div class="m-ic">${ic('gear')}</div><div class="grow"><h3 id="sst">${esc(r.label || MODE_NAMES[sv.mode] || sv.mode)} settings - ${esc(cache.nodes[0].name)}</h3>
+      <p>${esc(sv.instance)} · port ${sv.port}. Saved into this server's config (what RV Modes edits); applies after its current match.</p></div></div>
+    <div class="notes" style="max-height:52vh">${r.settings.map(field).join('') || '<p class="dim">No editable settings in this config.</p>'}</div>
+    ${edit ? `<label class="small" style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="ss-restart"> Restart this server now (ends a match in progress)</label>` : ''}
+    <div class="modal-acts"><button class="btn ghost" data-x>${edit ? 'Cancel' : 'Close'}</button>${edit ? '<button class="btn primary" data-ok>Save</button>' : ''}</div></div>`;
+  const close = () => { back.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  back.querySelector('[data-x]').onclick = close;
+  const ok = back.querySelector('[data-ok]');
+  if (ok) ok.onclick = async () => {
+    const values = {};
+    back.querySelectorAll('[data-k]').forEach(i => values[i.dataset.k] = i.value);
+    try { const res = await post(`/api/settings/${sv.mode}`, { values, restart: !!back.querySelector('#ss-restart')?.checked }); close(); toast(res.message || 'Settings saved'); refresh(true); }
+    catch (e) { toast(e.message, true); }
+  };
+  document.addEventListener('keydown', key);
+  document.body.appendChild(back);
 }
 
-// ---- Updates ----------------------------------------------------------------------------------------
-async function drawUpdates() {
-  const r = await loadNode(true);
-  const newer = r.latestServerVersion && r.latestServerVersion !== r.localVersion;
-  $('#main').innerHTML = `${pageHead('Updates', 'The server kit (the game server files from rVclient). New kits install by themselves once the servers are empty; you can also do it now.')}
-    <div class="card"><div class="card-b">${r.error ? `<div class="alert bad">${ic('warn')}<span>${esc(r.error)}</span></div>` : `<div class="kv">
-      <div><small>Installed</small><b>${esc(r.localVersion || '-')}</b></div><div><small>Newest</small><b>${esc(r.latestServerVersion || '-')}</b></div>
-      <div><small>Status</small><b>${newer ? `<span class="badge warn">Update available</span>` : '<span class="badge ok">Up to date</span>'}</b></div>
-      ${r.update?.state ? `<div><small>Last update</small><b>${esc(r.update.state)}${r.update.message ? ' - ' + esc(r.update.message) : ''}</b></div>` : ''}</div>`}
-      ${can('updates') ? `<div class="srv-acts" style="margin-top:16px"><button class="btn primary" id="upd">${ic('play')} Install the newest kit</button>
-        <button class="btn" id="rb">${ic('restart')} Roll back to the previous kit</button></div>` : ''}</div></div>`;
-  const u = $('#upd'); if (u) u.onclick = async () => { if (await dialog({ title: 'Install the newest server kit?', message: 'Servers restart one by one once they are empty.', confirm: 'Install', icon: 'cloud' })) act(() => post('/api/node/update'), 'Update started'); };
-  const b = $('#rb'); if (b) b.onclick = async () => { if (await dialog({ title: 'Roll back to the previous server kit?', danger: true, confirm: 'Roll back', icon: 'restart' })) act(() => post('/api/node/rollback'), 'Rollback started'); };
-}
-
-// ---- Logs -----------------------------------------------------------------------------------------
+// ---- Logs ---------------------------------------------------------------------------------------------
 let logWhich = 'supervisor';
 async function drawLogs() {
-  if (!st) { try { await loadStatus(); } catch { /* list stays short */ } }
-  const opts = [['supervisor', 'Supervisor'], ['setup', 'Setup'], ...(st?.instances || []).map(i => [i.id, `Game: ${i.label}`])];
-  $('#main').innerHTML = `${pageHead('Logs', 'The newest lines first loaded at the bottom.', `<select id="lw" aria-label="Which log">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === logWhich ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <button class="btn" id="lr">${ic('restart')} Refresh</button>`)}<div class="card"><div class="card-b"><pre class="log" id="lt">Loading...</pre></div></div>`;
-  const load = async () => { try { const r = await get(`/api/logs?which=${encodeURIComponent(logWhich)}&lines=400`); const p = $('#lt'); p.textContent = r.text || '(empty)'; p.scrollTop = p.scrollHeight; } catch (e) { $('#lt').textContent = e.message; } };
+  if (!st) { try { st = await get('/api/status'); } catch { /* list stays short */ } }
+  const opts = [['supervisor', 'Supervisor'], ['setup', 'Setup'], ...(st?.instances || []).map(i => [i.id, `Game server: ${MODE_NAMES[i.mode] || i.label}`])];
+  $('#main').innerHTML = `${pageHead('Logs', 'What the server writes - the newest lines are at the bottom.', `<button class="btn" id="lr">${ic('restart')} Refresh</button>`)}
+    <div class="card"><div class="toolbar"><select id="lw" aria-label="Which log">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === logWhich ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <span class="dim small" id="lc"></span></div><div class="card-b"><pre class="log" id="lt">Loading...</pre></div></div>`;
+  const load = async () => {
+    try { const r = await get(`/api/logs?which=${encodeURIComponent(logWhich)}&lines=500`); const p = $('#lt'); p.textContent = r.text || '(empty)'; p.scrollTop = p.scrollHeight;
+      $('#lc').textContent = `${(r.text || '').split('\n').length} lines`; } catch (e) { $('#lt').textContent = e.message; }
+  };
   $('#lw').onchange = () => { logWhich = $('#lw').value; load(); };
   $('#lr').onclick = load;
   load();
 }
 
-// ---- Team & Roles (owner) --------------------------------------------------------------------------
-let teamTab = 'members';
-async function drawTeam() {
-  let t; try { t = await get('/api/team'); } catch (e) { return; }
-  const roleOpts = sel => t.roles.filter(r => r.id !== 'owner').map(r => `<option value="${esc(r.id)}" ${r.id === sel ? 'selected' : ''}>${esc(r.name)}${r.builtin ? '' : ' (custom)'}</option>`).join('');
-  const chips = list => list.map(p => `<span class="badge outline">${esc(permInfo(p)?.label || p)}</span>`).join(' ') || '<span class="dim">nothing</span>';
-  const members = `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Member</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
-    ${t.members.map(m => `<tr><td><b>${esc(m.name)}</b>${m.mustChange ? ' <span class="badge warn" title="Has not chosen their own password yet">starting password</span>' : ''}</td>
-      <td data-label="Role">${m.role === 'owner' ? '<span class="badge accent">Owner</span>' : `<select data-role="${esc(m.name)}">${roleOpts(m.role)}</select>`}</td>
-      <td class="small" data-label="Added">${esc(when(m.createdAt))}${m.createdBy ? `<span class="sub">by ${esc(m.createdBy)}</span>` : ''}</td>
-      <td class="acts" data-label="">${m.role === 'owner' ? '' : `<button class="btn sm" data-reset="${esc(m.name)}">${ic('restart')} New password</button><button class="btn sm danger" data-rm="${esc(m.name)}">${ic('trash')} Remove</button>`}</td></tr>`).join('')}
-    </tbody></table></div>`;
-  const roles = `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Role</th><th>Permissions</th><th>Members</th><th></th></tr></thead><tbody>
-    ${t.roles.map(r => `<tr><td><b>${esc(r.name)}</b><span class="sub">${r.builtin ? 'Built-in' : 'Custom'}</span></td>
-      <td data-label="Permissions">${r.id === 'owner' ? '<span class="badge accent">Everything, plus Team &amp; Roles</span>' : chips(r.perms)}</td><td class="num" data-label="Members">${r.members}</td>
-      <td class="acts" data-label="">${r.builtin ? `<button class="btn sm" data-dup="${esc(r.id)}">${ic('copy')} Copy as new</button>` : `<button class="btn sm" data-edit="${esc(r.id)}">${ic('gear')} Edit</button><button class="btn sm danger" data-del="${esc(r.id)}" ${r.members ? 'disabled title="Still assigned"' : ''}>${ic('trash')} Delete</button>`}</td></tr>`).join('')}
-    </tbody></table></div>`;
-  $('#main').innerHTML = `${pageHead('Team & Roles', 'Who can use this panel and what each role may do. Every action is checked by the server and written to the audit log.',
-      teamTab === 'members' ? `<button class="btn primary" id="addm">${ic('plus')} Add member</button>` : `<button class="btn primary" id="newr">${ic('plus')} New role</button>`)}
-    <div class="card"><div class="card-h" style="padding-bottom:12px"><div class="seg" role="tablist">
-      <button role="tab" class="${teamTab === 'members' ? 'on' : ''}" data-tt="members">Members <span class="n">${t.members.length}</span></button>
-      <button role="tab" class="${teamTab === 'roles' ? 'on' : ''}" data-tt="roles">Roles <span class="n">${t.roles.length}</span></button></div>
-      <p class="grow" style="margin:0">${teamTab === 'members' ? 'New members get a starting password to pass on privately; they choose their own at their first sign-in.' : 'Built-in roles are fixed; custom roles get exactly what you tick.'}</p></div>
-      ${teamTab === 'members' ? members : roles}</div>`;
-  document.querySelectorAll('[data-tt]').forEach(b => b.onclick = () => { teamTab = b.dataset.tt; drawTeam(); });
+// ---- Team & Roles (the panel's page; members sign in with a user name and password) ----------------------
+let teamData = null, teamTab = 'members';
+async function loadTeam() {
+  try { teamData = await get('/api/team'); } catch (e) { $('#main').innerHTML = pageHead('Team & roles') + emptyState("Can't load the team", esc(e.message), 'users'); return; }
+  renderTeam();
+}
+function renderTeam() {
+  const r = teamData;
+  const tabs = [['members', 'Members', r.members.length], ['roles', 'Roles', r.roles.length]];
+  const action = teamTab === 'members' ? `<button class="btn primary" id="aadd">${ic('plus')} Add member</button>` : `<button class="btn primary" id="newrole">${ic('plus')} New role</button>`;
+  const membersHtml = `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Member</th><th>Role</th><th>Activity</th><th></th></tr></thead><tbody>
+      ${r.members.map(a => `<tr><td><b>${esc(a.name)}</b>${a.mustChange ? ' <span class="badge warn" title="Has not chosen their own password yet">starting password</span>' : ''}<span class="sub">Added by ${esc(a.createdBy || '-')} · ${esc((a.createdAt || '').slice(0, 10))}</span></td>
+        <td data-label="Role">${a.role === 'owner' ? '<span class="badge accent">Owner</span>' : `<select data-role="${esc(a.name)}" aria-label="Role for ${esc(a.name)}">${roleOptions(a.role)}</select>`}</td>
+        <td class="small" data-label="Activity"><b>${a.lastLogin ? 'Signed in ' + esc(ago(Date.parse(a.lastLogin))) : 'Never signed in'}</b></td>
+        <td class="acts" data-label="">${a.role === 'owner' ? '' : `<button class="btn sm" data-pwreset="${esc(a.name)}">${ic('restart')} New password</button><button class="btn sm danger" data-rm="${esc(a.name)}">${ic('trash')} Remove</button>`}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  const rolesHtml = `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>Role</th><th>Permissions</th><th>Members</th><th></th></tr></thead><tbody>
+      ${r.roles.map(x => `<tr><td><b>${esc(x.name)}</b><span class="sub">${x.builtin ? 'Built-in' : 'Custom'}</span></td>
+        <td data-label="Permissions">${x.id === 'owner' ? '<span class="badge accent">Every permission, plus Team &amp; Roles</span>' : permChips(x.perms, 3)}</td><td class="num" data-label="Members">${x.members}</td>
+        <td class="acts" data-label="">${x.builtin ? `<button class="btn sm" data-viewrole="${esc(x.id)}">View</button><button class="btn sm" data-dup="${esc(x.id)}">${ic('copy')} Copy as new</button>`
+          : `<button class="btn sm" data-editrole="${esc(x.id)}">${ic('gear')} Edit</button><button class="btn sm danger" data-delrole="${esc(x.id)}" ${x.members ? 'disabled title="Still assigned - give its members another role first"' : ''}>${ic('trash')} Delete</button>`}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  $('#main').innerHTML = `${pageHead('Team & roles', 'Who can use this panel and what each role may do - the server checks every action against these permissions and writes it to the audit log.', action)}
+    <div class="card">
+      <div class="card-h" style="padding-bottom:12px"><div class="seg" role="tablist">${tabs.map(([id, label, c]) => `<button role="tab" aria-selected="${id === teamTab}" class="${id === teamTab ? 'on' : ''}" data-ttab="${id}">${label} <span class="n">${c}</span></button>`).join('')}</div>
+        <p class="grow" style="margin:0;min-width:240px">${teamTab === 'members' ? 'Start new helpers as <b>Moderator</b>; give them more later. They get a starting password to pass on privately and choose their own at their first sign-in.' : 'Built-in roles are fixed; custom roles get exactly the permissions you tick.'}</p></div>
+      ${teamTab === 'members' ? membersHtml : rolesHtml}</div>`;
   const showPassword = (name, pw, title) => dialog({ title, icon: 'check', confirm: 'Copy password', cancel: 'Close',
-    html: `<p>Give <b>${esc(name)}</b> this starting password privately. They sign in with it once, then choose their own. It is not shown again.</p><div class="once">${esc(pw)}</div>` })
+    message: `Give ${name} this starting password privately. They sign in with it once, then choose their own. It is not shown again.\n\n${pw}` })
     .then(ok => ok && navigator.clipboard?.writeText(pw).then(() => toast('Copied'), () => toast('Select it and copy it', true)));
-  const addm = $('#addm'); if (addm) addm.onclick = async () => {
-    const back = await dialog({ title: 'Add a member', icon: 'users', confirm: 'Add member',
-      html: `<label class="field"><span>User name</span><input id="an" maxlength="32" placeholder="e.g. alex"></label><label class="field"><span>Role</span><select id="ar">${roleOpts('moderator')}</select></label>` });
-    if (!back) return;
-    try { const r = await post('/api/team/add', { name: back.querySelector('#an').value.trim(), role: back.querySelector('#ar').value }); await showPassword(r.name, r.password, `${r.name} added`); drawTeam(); }
-    catch (e) { toast(e.message, true); }
+  document.querySelectorAll('[data-ttab]').forEach(b => b.onclick = () => { teamTab = b.dataset.ttab; renderTeam(); });
+  const aadd = $('#aadd'); if (aadd) aadd.onclick = async () => {
+    const v = await formDialog({ title: 'Add a member', icon: 'users', confirm: 'Add member',
+      text: 'They get a starting password (shown once) and choose their own at their first sign-in.',
+      fields: [{ id: 'fname', label: 'User name', html: '<input id="fname" maxlength="32" placeholder="e.g. alex">', hint: '3-32 letters, digits, dot, dash or underscore.' },
+        { id: 'frole', label: 'Role', html: `<select id="frole">${roleOptions('moderator')}</select>` }],
+      validate: v => /^[A-Za-z0-9._-]{3,32}$/.test(v.fname) ? '' : 'User name: 3-32 letters, digits, dot, dash or underscore' });
+    if (!v) return;
+    try { const res = await post('/api/team/add', { name: v.fname, role: v.frole }); await showPassword(res.name, res.password, `${res.name} added`); loadTeam(); } catch (e) { toast(e.message, true); }
   };
+  const nr = $('#newrole'); if (nr) nr.onclick = () => roleEditor(null);
   document.querySelectorAll('[data-role]').forEach(s => s.onchange = async () => {
-    try { await post('/api/team/role', { name: s.dataset.role, role: s.value }); toast('Role changed'); } catch (e) { toast(e.message, true); }
-    drawTeam();
+    const role = teamData.roles.find(x => x.id === s.value);
+    if (await dialog({ title: `Make ${s.dataset.role} ${role?.name}?`, icon: 'shield', confirm: 'Change role',
+      message: `They can then: ${(role?.perms || []).map(p => teamData.permissions.find(x => x.id === p)?.label).filter(Boolean).join('; ') || 'nothing (sign in only)'}.` })) {
+      try { await post('/api/team/role', { name: s.dataset.role, role: s.value }); toast('Saved'); } catch (e) { toast(e.message, true); }
+    }
+    loadTeam();
   });
-  document.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
-    if (!await dialog({ title: `New starting password for ${b.dataset.reset}?`, message: 'Their current password stops working and they are signed out.', confirm: 'Make new password', icon: 'restart' })) return;
-    try { const r = await post('/api/team/reset', { name: b.dataset.reset }); await showPassword(r.name, r.password, 'New starting password'); drawTeam(); } catch (e) { toast(e.message, true); }
+  document.querySelectorAll('[data-pwreset]').forEach(b => b.onclick = async () => {
+    if (!await dialog({ title: `New starting password for ${b.dataset.pwreset}?`, message: 'Their current password stops working and they are signed out.', confirm: 'Make new password', icon: 'restart' })) return;
+    try { const res = await post('/api/team/reset', { name: b.dataset.pwreset }); await showPassword(res.name, res.password, 'New starting password'); loadTeam(); } catch (e) { toast(e.message, true); }
   });
   document.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
-    if (!await dialog({ title: `Remove ${b.dataset.rm}?`, message: 'They lose access to this panel at once.', danger: true, confirm: 'Remove', icon: 'trash' })) return;
-    try { await post('/api/team/remove', { name: b.dataset.rm }); toast('Removed'); drawTeam(); } catch (e) { toast(e.message, true); }
+    if (!await dialog({ title: `Remove ${b.dataset.rm}?`, message: 'They lose access to the panel at once.', danger: true, confirm: 'Remove member', icon: 'trash' })) return;
+    try { await post('/api/team/remove', { name: b.dataset.rm }); toast('Removed'); loadTeam(); } catch (e) { toast(e.message, true); }
   });
-  const roleEditor = async role => {
-    const back = await dialog({ title: role?.id ? 'Edit role' : 'New role', icon: 'shield', confirm: role?.id ? 'Save role' : 'Create role',
-      html: `<label class="field"><span>Role name</span><input id="rn" maxlength="40" value="${esc(role?.name || '')}" placeholder="e.g. Helper"></label>
-        <div style="max-height:46vh;overflow:auto;margin-top:12px;border:1px solid var(--border);border-radius:var(--r)">${perms.map(p => `<label style="display:flex;gap:12px;align-items:flex-start;padding:9px 14px;cursor:pointer">
-          <input type="checkbox" data-perm="${esc(p.id)}" ${role?.perms?.includes(p.id) ? 'checked' : ''} style="width:18px;height:18px;margin-top:2px;flex:none">
-          <span><b style="display:block;font-size:13.5px">${esc(p.label)}</b><span class="dim small">${esc(p.desc)}</span></span></label>`).join('')}</div>` });
-    if (!back) return;
-    try { await post('/api/team/role-save', { id: role?.id || '', name: back.querySelector('#rn').value, perms: [...back.querySelectorAll('[data-perm]:checked')].map(c => c.dataset.perm) }); toast('Role saved'); drawTeam(); }
-    catch (e) { toast(e.message, true); }
-  };
-  const newr = $('#newr'); if (newr) newr.onclick = () => roleEditor(null);
-  document.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => roleEditor(t.roles.find(r => r.id === b.dataset.edit)));
-  document.querySelectorAll('[data-dup]').forEach(b => b.onclick = () => { const r = t.roles.find(x => x.id === b.dataset.dup); roleEditor({ name: r.name + ' (copy)', perms: r.perms }); });
-  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-    if (!await dialog({ title: 'Delete this role?', danger: true, confirm: 'Delete', icon: 'trash' })) return;
-    try { await post('/api/team/role-delete', { id: b.dataset.del }); toast('Role deleted'); drawTeam(); } catch (e) { toast(e.message, true); }
+  const roleById = id => teamData.roles.find(x => x.id === id);
+  document.querySelectorAll('[data-editrole]').forEach(b => b.onclick = () => roleEditor(roleById(b.dataset.editrole)));
+  document.querySelectorAll('[data-viewrole]').forEach(b => b.onclick = () => roleEditor(roleById(b.dataset.viewrole), true));
+  document.querySelectorAll('[data-dup]').forEach(b => b.onclick = () => { const x = roleById(b.dataset.dup); roleEditor({ name: x.name + ' (copy)', perms: x.perms }); });
+  document.querySelectorAll('[data-delrole]').forEach(b => b.onclick = async () => {
+    const x = roleById(b.dataset.delrole);
+    if (!await dialog({ title: `Delete the role "${x.name}"?`, message: 'Nobody has it now. This can\'t be undone.', danger: true, confirm: 'Delete role', icon: 'trash' })) return;
+    try { await post('/api/team/role-delete', { id: x.id }); toast(`Deleted ${x.name}`); loadTeam(); } catch (e) { toast(e.message, true); }
   });
 }
 
-// ---- Audit Log -----------------------------------------------------------------------------------
-async function drawAudit() {
-  let r; try { r = await get('/api/audit'); } catch { return; }
-  $('#main').innerHTML = `${pageHead('Audit Log', 'Who did what on this panel, and every sign-in (newest first).')}
-    <div class="card">${r.entries.length ? `<div class="tbl-wrap"><table class="tbl rt"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Details</th><th>From</th></tr></thead><tbody>
-      ${r.entries.map(e => `<tr><td class="small">${esc(when(e.at))}</td><td data-label="Who"><b>${esc(e.user)}</b></td>
-        <td data-label="What"><span class="${/failed/.test(e.action) ? 'off-t' : ''}">${esc(e.action)}</span>${e.target ? ` <span class="badge outline">${esc(e.target)}</span>` : ''}</td>
-        <td class="small" data-label="Details">${esc(e.detail || '')}</td><td class="small mono" data-label="From">${esc(e.ip || '')}</td></tr>`).join('')}
-      </tbody></table></div>` : emptyState('Nothing yet', 'Actions and sign-ins show up here.', 'shield')}</div>`;
+// ---- Audit log (the panel's page) ------------------------------------------------------------------
+let auditData = [], auditQ = '';
+async function loadAudit() {
+  try { auditData = auditRows((await get('/api/audit')).entries); } catch (e) { return; }
+  renderAudit();
 }
 
-// ---- My account ----------------------------------------------------------------------------------
+// ---- My account ---------------------------------------------------------------------------------------
 function drawAccount() {
-  $('#main').innerHTML = `${pageHead('My account', `Signed in as <b>${esc(me.name)}</b> (${esc(me.roleName || me.role)}).`)}
-    <div class="card" style="max-width:520px"><div class="card-h"><div class="grow"><h2>Change password</h2><p>Your other sign-ins end when you change it.</p></div></div>
-      <div class="card-b">${passwordForm('fmy')}</div></div>`;
-  $('#fmy').onsubmit = e => { e.preventDefault(); submitPassword(() => drawAccount()); };
+  $('#main').innerHTML = `${pageHead('My account', `Signed in as <b>${esc(me.name)}</b> · ${esc(me.roleName || ROLE_NAME[me.role] || me.role)}`)}
+    <div class="card" style="max-width:560px"><div class="card-h"><div class="grow"><h2>Change password</h2><p>Your other sign-ins end when you change it.</p></div></div>
+      <div class="card-b"><form id="fmy">${passwordFields()}<button class="btn primary" type="submit" style="margin-top:16px">${ic('check')} Change password</button></form></div></div>`;
+  $('#fmy').onsubmit = e => { e.preventDefault(); submitPassword(drawAccount); };
 }
 
-// ---- First-time setup (while the server isn't set up yet) ------------------------------------------------
-let setupFilled = false;
-async function drawSetup(quiet) {
+// ---- Getting started (the panel's help page, for a box) --------------------------------------------------
+function helpView() {
+  pref.set('helpSeen', '1');
+  const cat = me.permissions || [];
+  const mine = me.role === 'owner' ? cat : cat.filter(p => (me.perms || []).includes(p.id));
+  return `${pageHead('Getting started', 'Your Rumbleverse server\'s own admin panel - what you can do here, and how to keep it private.')}
+    <div class="grid2">
+      <div class="card"><div class="card-h"><div class="grow"><h2>${ic('shield')} What your role can do</h2><p>${esc(me.roleName || ROLE_NAME[me.role] || me.role)}</p></div></div>
+        <div class="card-b">${me.role === 'owner' ? '<p>Everything, plus <b>Team &amp; Roles</b>: add people, give them roles, make custom roles.</p>' : ''}
+          ${mine.map(p => `<div class="note">${ic('check')}<span><b>${esc(p.label)}</b><br><span class="dim small">${esc(p.desc)}</span></span></div>`).join('') || '<p class="dim">Nothing yet - ask the owner for a role.</p>'}</div></div>
+      <div class="card"><div class="card-h"><div class="grow"><h2>${ic('cloud')} Keep this panel private</h2><p>Safe by default.</p></div></div>
+        <div class="card-b">
+          <div class="note">${ic('check')}<span>The panel only answers on the server itself (127.0.0.1:8080) - nothing is open to the internet.</span></div>
+          <div class="note">${ic('globe')}<span><b>Your own address with HTTPS:</b> a free Cloudflare Tunnel - Zero Trust &gt; Networks &gt; Tunnels, install the connector on the server, add a public hostname like panel.yourdomain.com pointing to http://localhost:8080. No ports to open, the server's IP stays hidden. Optional: Cloudflare Access in front for an extra check.</span></div>
+          <div class="note">${ic('ip')}<span><b>From your PC:</b> an SSH tunnel - <span class="mono">ssh -L 8080:localhost:8080 you@server</span>, then open http://localhost:8080.</span></div>
+          <div class="note">${ic('shield')}<span><b>On your own network:</b> RV_WEBUI_PUBLIC=1 adds https://server:8443 with a certificate made on the server (the fingerprint is in its log).</span></div>
+          <div class="note">${ic('user')}<span><b>Lost the owner sign-in?</b> On the server: <span class="mono">rv reset-owner</span> gives a new one-time password.</span></div>
+        </div></div>
+    </div>`;
+}
+
+// ---- first-time setup (while the box isn't set up yet) -------------------------------------------------
+async function drawSetup(force) {
   let s; try { s = await get('/api/setup'); } catch { return; }
-  if (quiet && $('#sform')) {   // refresh: only the progress part
+  if (!force && $('#sform')) {
     $('#slog').textContent = s.log.join('\n') || 'Waiting for setup to start.';
     $('#sform').classList.toggle('hidden', s.running); $('#sbusy').classList.toggle('hidden', !s.running);
-    if (s.configured && !s.running) show();
+    if (s.configured && !s.running) { loaded = false; show(); }
     return;
   }
-  const canSetup = can('setup');
+  const canSetup = can('servers.setup');
   $('#main').innerHTML = `${pageHead(s.running ? 'Setting up your server' : 'Set up your server', 'Setup copies or unpacks your game files, registers the server with rVclient, downloads the server kit and writes the configs.')}
     <div id="sbusy" class="alert info ${s.running ? '' : 'hidden'}">${ic('clock')}<span><b>Setup is running</b> (started by the installer or from this page). Nothing to fill in - this page switches to your server when it's done.</span></div>
     ${canSetup ? `<div class="card ${s.running ? 'hidden' : ''}" id="sform"><div class="card-b"><form id="fsetup">
-      <label class="field"><span>Kind of server</span></label><div class="radio-row">
-        <label><input type="radio" name="ed" value="community" checked> Community (public matchmaking, needs approval)</label>
-        <label><input type="radio" name="ed" value="private"> Private (you and friends)</label></div>
-      <label class="field" id="scom"><span>Your Discord name (so the admins can reach you about approval)</span><input id="scontact" maxlength="60"></label>
-      <label class="field hidden" id="spriv"><span>Setup code (launcher: Server Status &gt; My private servers &gt; Set up a private server; valid 30 minutes)</span><input id="scode" maxlength="40" placeholder="ABCDE-FGH23"></label>
-      <label class="field"><span>Server name</span><input id="sname" maxlength="60" placeholder="e.g. Tokyo Community"></label>
-      <div class="grid2"><label class="field"><span>Address players connect to</span><input id="sip" placeholder="detecting..."></label>
+      <label class="field"><span>Kind of server</span><select id="sed"><option value="community">Community (public matchmaking, needs approval)</option><option value="private">Private (you and friends)</option></select></label>
+      <label class="field" id="scom" style="margin-top:14px"><span>Your Discord name (so the admins can reach you about approval)</span><input id="scontact" maxlength="60"></label>
+      <label class="field hidden" id="spriv" style="margin-top:14px"><span>Setup code (launcher: Server Status &gt; My private servers &gt; Set up a private server; valid 30 minutes)</span><input id="scode" maxlength="40" placeholder="ABCDE-FGH23"></label>
+      <label class="field" style="margin-top:14px"><span>Server name</span><input id="sname" maxlength="60" placeholder="e.g. Tokyo Community"></label>
+      <div class="grid2" style="margin-top:14px"><label class="field"><span>Address players connect to</span><input id="sip" placeholder="detecting..."></label>
         <label class="field" id="sregbox"><span>Region</span><select id="sreg"></select></label></div>
-      <label class="field"><span>Modes to run</span></label><p class="small dim" id="sfit" style="margin:0"></p>
-      <div class="modes-pick" id="smodes">${['solo', 'playground', 'duos', 'trios', 'squads'].map(m => `<label><input type="checkbox" value="${m}" ${['solo', 'playground'].includes(m) ? 'checked' : ''}> ${m}</label>`).join('')}</div>
+      <label class="field" style="margin-top:14px"><span>Modes to run</span></label><p class="small dim" id="sfit" style="margin:0"></p>
+      <div class="chips" id="smodes" style="margin-top:8px">${['solo', 'playground', 'duos', 'trios', 'squads'].map(m => `<label class="mchip"><input type="checkbox" value="${m}" ${['solo', 'playground'].includes(m) ? 'checked' : ''}> ${MODE_NAMES[m]}</label>`).join('')}</div>
       <details style="margin-top:14px"><summary class="dim small">Already registered? Use an existing node id and key</summary>
         <div class="grid2"><label class="field"><span>Node id</span><input id="snid" placeholder="node-..."></label><label class="field"><span>Node key</span><input id="snkey" type="password"></label></div></details>
       <button class="btn primary" type="submit" style="margin-top:16px">${ic('play')} Start setup</button></form></div></div>` : `<div class="card"><div class="card-b dim">The server owner hasn't set this server up yet.</div></div>`}
     <div class="card"><div class="card-h"><div class="grow"><h2>Setup progress</h2></div></div><div class="card-b"><pre class="log" id="slog">${esc(s.log.join('\n') || 'Waiting for setup to start.')}</pre></div></div>`;
   if (!canSetup) return;
-  document.querySelectorAll('input[name=ed]').forEach(r => r.onchange = () => {
-    const priv = document.querySelector('input[name=ed]:checked').value === 'private';
-    $('#spriv').classList.toggle('hidden', !priv); $('#scom').classList.toggle('hidden', priv); $('#sregbox').classList.toggle('hidden', priv);
-  });
+  $('#sed').onchange = () => { const priv = $('#sed').value === 'private'; $('#spriv').classList.toggle('hidden', !priv); $('#scom').classList.toggle('hidden', priv); $('#sregbox').classList.toggle('hidden', priv); };
   get('/api/setup/detect').then(d => {
     if (!$('#sip').value) $('#sip').value = d.publicIp || '';
     $('#sfit').textContent = d.memMb ? `This machine has ${(d.memMb / 1024).toFixed(1)} GB of RAM: about ${d.fit} mode${d.fit > 1 ? 's' : ''} fit.` : '';
@@ -1022,29 +1413,28 @@ async function drawSetup(quiet) {
   }).catch(() => {});
   $('#fsetup').onsubmit = async e => {
     e.preventDefault();
-    const edition = document.querySelector('input[name=ed]:checked').value;
-    const modes = [...$('#smodes').querySelectorAll('input:checked')].map(i => i.value);
+    const edition = $('#sed').value, modes = [...$('#smodes').querySelectorAll('input:checked')].map(i => i.value);
     if (!modes.length) return toast('Pick at least one mode', true);
     try { await post('/api/setup', { edition, setupCode: $('#scode').value, contact: $('#scontact').value, name: $('#sname').value, modes,
         publicIp: $('#sip').value, region: edition === 'private' ? '' : $('#sreg').value, nodeId: $('#snid').value, nodeKey: $('#snkey').value });
-      toast('Setup started'); drawSetup(); } catch (x) { toast(x.message, true); }
+      toast('Setup started'); drawSetup(true); } catch (x) { toast(x.message, true); }
   };
 }
 
-// ---- start --------------------------------------------------------------------------------------
+// ---- start --------------------------------------------------------------------------------------------
 async function boot() {
-  let r;
-  try {
-    const res = await fetch('/api/me', { credentials: 'same-origin', headers: { 'x-rv-ui': '1' } });
-    r = await res.json();
-    if (res.status === 401) return renderLogin('', r.upgraded);
-  } catch { return renderLogin("Can't reach the server."); }
-  me = r.me; perms = r.permissions || []; secure = !!r.secure; local = !!r.local;
+  let r, res;
+  try { res = await fetch('/api/me', { credentials: 'same-origin', headers: { 'x-rv-ui': '1' } }); r = await res.json(); }
+  catch { return renderLogin("Can't reach the server."); }
+  if (res.status === 401) return renderLogin('', r.upgraded);
+  me = { ...r.me, permissions: r.permissions || [] }; secure = !!r.secure; local = !!r.local;
   if (me.ownerSetup) return renderOwnerSetup();
   if (me.mustChange) return renderForcedPassword();
   shell();
   const want = location.hash.slice(1);
-  view = VIEWS.some(v => v.id === want) ? want : 'dashboard';
+  const target = VIEWS.find(v => v.id === want);
+  if (target && !canView(target)) { noAccessFor = target; view = '403'; }
+  else view = target ? target.id : 'dashboard';
   show();
 }
 boot();

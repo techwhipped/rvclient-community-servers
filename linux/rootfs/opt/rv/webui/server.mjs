@@ -47,15 +47,15 @@ function clientOf(req, tls) {
 
 // Which permission each route needs (the backend checks every request; the page only hides buttons).
 function permFor(method, path) {
-    if (method === 'GET' && ['/api/status', '/api/node', '/api/setup'].includes(path)) return 'view';
-    if (method === 'GET' && /^\/api\/settings\//.test(path)) return 'view';
-    if (path === '/api/setup/detect' || (method === 'POST' && path === '/api/setup')) return 'setup';
-    if (path === '/api/logs') return 'logs';
-    if (path === '/api/audit') return 'audit';
+    if (method === 'GET' && ['/api/status', '/api/node', '/api/setup'].includes(path)) return 'servers.view';
+    if (method === 'GET' && /^\/api\/settings\//.test(path)) return 'servers.view';
+    if (path === '/api/setup/detect' || (method === 'POST' && path === '/api/setup')) return 'servers.setup';
+    if (path === '/api/logs') return 'servers.logs';
+    if (path === '/api/audit') return 'audit.view';
     if (/^\/api\/instances\/[^/]+\/(start|stop|restart)$/.test(path) || path === '/api/restart-all' || /^\/api\/supervisor\//.test(path)) return 'servers.restart';
     if (path === '/api/modes' || path === '/api/pairs') return 'servers.mode';
     if (method === 'POST' && /^\/api\/settings\//.test(path)) return 'servers.settings';
-    if (path === '/api/node/update' || path === '/api/node/rollback') return 'updates';
+    if (path === '/api/node/update' || path === '/api/node/rollback') return 'servers.update';
     if (/^\/api\/team/.test(path)) return 'team';
     return null;
 }
@@ -111,7 +111,7 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
             const by = me.name;
             if (url.pathname === '/api/logout' && req.method === 'POST') {
                 auth.endSession(token);
-                auth.audit({ user: by, action: 'logout', ip });
+                auth.audit({ user: by, role: me.role, action: 'logout', ip });
                 return send(200, { success: true }, { 'set-cookie': `${COOKIE}=; ${cookieAttrs}; Max-Age=0` });
             }
             if (url.pathname === '/api/owner-setup' && req.method === 'POST') {
@@ -138,7 +138,7 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
             const need = permFor(req.method, url.pathname);
             if (need && !me.perms.includes(need) && me.role !== 'owner')
                 return fail(403, need === 'team' ? 'Only the owner can do that.' : `Your role doesn't allow: ${LABEL[need] || need}`, { missing: need });
-            const did = (action, target = '', detail = '') => auth.audit({ user: by, action, target, detail, ip });
+            const did = (action, target = '', detail = '') => auth.audit({ user: by, role: me.role, action, target, detail, ip });
 
             const route = `${req.method} ${url.pathname}`;
             if (route === 'GET /api/status') {
