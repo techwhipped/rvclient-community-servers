@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# Rumbleverse server installer for Linux.
+#
+# Asks a few questions, checks the machine, and starts the server in a container
+# (Podman or Docker). Run it as root (or with sudo) on a VPS:
+#
+#   curl -fsSLo install.sh https://raw.githubusercontent.com/techwhipped/rvclient-community-servers/main/linux/install.sh
+#   sudo bash install.sh
+#
+# Running it again later changes nothing that is already set up; it can re-create the container.
+#
+# Every question can be answered in advance through an environment variable (RV_GAME_ZIP,
+# RV_DATA_DIR, RV_EDITION=community|private, RV_SETUP_CODE, RV_CONTACT, RV_NAME, RV_PUBLIC_IP,
+# RV_MODES=solo,duos,..., RV_SWAP=solo,... (Zero Wait), RV_KSM=on|off, RV_WEBUI=on|off).
+# With RV_UNATTENDED=1 it never asks: unanswered questions take the suggested answer.
+set -euo pipefail
+
+IMAGE="${RV_IMAGE:-ghcr.io/techwhipped/rvclient-community-servers:latest}"
+NAME="${RV_CONTAINER:-rvserver}"
+WEB_PORT="${RV_WEBUI_PORT:-8080}"
+MODES_ALL=(solo playground duos trios squads)
+MODE_LABEL=([0]="Solos" [1]="Playground" [2]="Duos" [3]="Trios" [4]="Squads")
+
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+info() { printf '  %s\n' "$*"; }
+warn() { printf '\033[33m  %s\033[0m\n' "$*"; }
+die() { printf '\033[31m\n  %s\033[0m\n\n' "$*" >&2; exit 1; }
+UNATTENDED=0; [[ "${RV_UNATTENDED:-}" =~ ^(1|yes|true|on)$ ]] && UNATTENDED=1
+ask() {   # ask "question" "default" ["preset answer"] -> REPLY
+    local q="$1" def="${2:-}" preset="${3:-}"
+    if [ -n "$preset" ]; then REPLY="$preset"; info "$q: $REPLY"; return; fi
+    if [ "$UNATTENDED" = 1 ]; then REPLY="$def"; info "$q: $REPLY"; return; fi
+    if [ -n "$def" ]; then read -r -p "  $q [$def]: " REPLY </dev/tty; else read -r -p "  $q: " REPLY </dev/tty; fi
+    REPLY="${REPLY:-$def}"
+}
+yesno() { ask "$1 (y/n)" "$2" "${3:-}"; [[ "$REPLY" =~ ^[Yy] ]]; }
+onoff() { case "${1:-}" in on|yes|y|1|true) echo y ;; off|no|n|0|false) echo n ;; esac; }   # RV_KSM/RV_WEBUI -> y/n
+
+[ "$UNATTENDED" = 1 ] || [ -t 0 ] || [ -e /dev/tty ] || die "Run this script in a terminal: bash install.sh"
+
+echo
+bold "Rumbleverse server installer"
+echo
+info "This sets up a Rumbleverse server on this machine. You need your own copy of the game"
+info "(the Rumbleverse client zip). Press Enter to accept the suggestion shown in [brackets]."
+echo
+
+# ---------------------------------------------------------------- machine check
+IS_ROOT=0; [ "$(id -u)" = 0 ] && IS_ROOT=1
+ARCH="$(uname -m)"
+[ "$ARCH" = x86_64 ] || die "This needs a 64-bit x86 (x86_64) machine; this one is $ARCH."
+
+ENGINE=""
+if command -v podman >/dev/null 2>&1; then ENGINE=podman
+elif command -v docker >/dev/null 2>&1; then ENGINE=docker
+fi
+if [ -z "$ENGINE" ]; then
+    warn "Neither Podman nor Docker is installed."
+    info "Install one of them first, for example:"
+    info "  Debian/Ubuntu:  sudo apt install podman"
+    info "  Fedora/RHEL:    sudo dnf install podman"
+    info "  Arch:           sudo pacman -S podman"
+    die "Then run this installer again."
+fi
+if [ "$ENGINE" = docker ] && ! docker info >/dev/null 2>&1; then
+    die "Docker is installed but not usable by this user. Run the installer with sudo."
+fi
+
+MEM_MB=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+KVER="$(uname -r)"; KMAJ=${KVER%%.*}; KMIN=${KVER#*.}; KMIN=${KMIN%%.*}
+KSM_KERNEL=0; { [ "$KMAJ" -gt 6 ] || { [ "$KMAJ" -eq 6 ] && [ "$KMIN" -ge 4 ]; }; } && [ -e /sys/kernel/mm/ksm/run ] && KSM_KERNEL=1
+# ntsync (Linux 6.14+): Wine's thread synchronization in the kernel instead of through wineserver.
+# Loaded here, kept loaded after a reboot, and passed to the container; skipped when unavailable.
+USE_NTSYNC=0
+if [ -e /dev/ntsync ]; then USE_NTSYNC=1
+elif [ "$IS_ROOT" = 1 ] && modprobe ntsync 2>/dev/null && [ -e /dev/ntsync ]; then USE_NTSYNC=1
+fi
+if [ "$USE_NTSYNC" = 1 ] && [ "$IS_ROOT" = 1 ] && ! grep -qsx ntsync /etc/modules-load.d/*.conf; then
+    mkdir -p /etc/modules-load.d && echo ntsync > /etc/modules-load.d/rvserver-ntsync.conf
+fi
+
+bold "1. Your machine"
+info "Container tool: $ENGINE    RAM: $((MEM_MB / 1024)).$(( (MEM_MB % 1024) * 10 / 1024 )) GB    Linux: $KVER"
+if [ "$USE_NTSYNC" = 1 ]; then info "ntsync: available, the server will use it (faster thread synchronization in Wine)."
+elif [ "$IS_ROOT" = 0 ]; then info "ntsync: not loaded (loading it needs root). The server works without it."
+else info "ntsync: not available on this Linux kernel (needs 6.14 or newer). The server works without it."
+fi
+if [ "$IS_ROOT" = 0 ]; then
+    warn "Not running as root. That works, but memory sharing between modes (KSM) needs root."
+    warn "Press Ctrl+C and run 'sudo bash install.sh' instead to use it."
+fi
+echo
+
+# ---------------------------------------------------------------- game zip
+bold "2. Your game zip"
+ZIP=""
+for f in "${RV_GAME_ZIP:-}" ./Rumbleverse*.zip ~/Rumbleverse*.zip ~/Downloads/Rumbleverse*.zip /root/Rumbleverse*.zip; do
+    [ -n "$f" ] && [ -f "$f" ] && { ZIP="$(readlink -f "$f")"; break; }
+done
+while :; do
+    ask "Where is your Rumbleverse game zip?" "$ZIP" "${RV_GAME_ZIP:-}"
+    ZIP="$(readlink -f "${REPLY/#\~/$HOME}" 2>/dev/null || true)"
+    if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+        [ "$UNATTENDED" = 1 ] || [ -n "${RV_GAME_ZIP:-}" ] && die "No game zip at ${RV_GAME_ZIP:-the usual places}."
+        warn "No file there. Type the full path, e.g. /root/Rumbleverse-client-z.zip"; ZIP=""; continue
+    fi
+    SIZE_MB=$(( $(stat -c %s "$ZIP") / 1048576 ))
+    if [ "$SIZE_MB" -lt 5000 ]; then
+        [ "$UNATTENDED" = 1 ] || [ -n "${RV_GAME_ZIP:-}" ] && die "$ZIP is only ${SIZE_MB} MB - the game zip is about 11 GB."
+        warn "That file is only ${SIZE_MB} MB - the game zip is about 11 GB."; ZIP=""; continue
+    fi
+    break
+done
+info "Using $ZIP (${SIZE_MB} MB)"
+echo
+
+# The zip is mounted with ":ro,z": on SELinux systems (Fedora, RHEL, CoreOS) a container may only
+# read it with a container label; elsewhere the flag is ignored.
+
+# ---------------------------------------------------------------- data folder
+bold "3. Where to keep the server's files"
+DEF_DATA="$HOME/rvserver"; [ "$IS_ROOT" = 1 ] && DEF_DATA="/srv/rvserver"
+ask "Folder for the server (about 25 GB)" "$DEF_DATA" "${RV_DATA_DIR:-}"
+DATA="${REPLY/#\~/$HOME}"
+mkdir -p "$DATA"
+DATA="$(readlink -f "$DATA")"
+FREE_GB=$(( $(df -Pk "$DATA" | awk 'NR==2 {print $4}') / 1048576 ))
+[ "$FREE_GB" -ge 25 ] || warn "Only ${FREE_GB} GB free there - about 25 GB is needed."
+echo
+
+ALREADY=0
+[ -f "$DATA/state/rv.json" ] && grep -q '"nodeId": "node-' "$DATA/state/rv.json" 2>/dev/null && ALREADY=1
+
+ENV_ARGS=()
+
+# ---------------------------------------------------------------- server kind
+if [ "$ALREADY" = 1 ]; then
+    bold "5. Server already set up"
+    info "This folder already holds a set-up server; its settings are kept."
+    echo
+else
+    bold "5. What kind of server?"
+    info "  1) Community server: public. Players everywhere join it through matchmaking."
+    info "     Needs a VPS or dedicated server, and the rVclient admins approve it first."
+    info "  2) Private server: only you and the friends you share it with."
+    case "${RV_EDITION:-}" in community) PRE=1 ;; private) PRE=2 ;; *) PRE="" ;; esac
+    ask "Choose 1 or 2" "1" "$PRE"
+    if [ "$REPLY" = 2 ]; then
+        EDITION=private
+        echo
+        info "Get a setup code in your rVclient launcher:"
+        info "Server Status > My private servers > Set up a private server (valid 30 minutes)."
+        while :; do ask "Setup code (like ABCDE-FGH23)" "" "${RV_SETUP_CODE:-}"; [ -n "$REPLY" ] && break; [ "$UNATTENDED" = 1 ] && die "A private server needs RV_SETUP_CODE."; done
+        ENV_ARGS+=(RV_SETUP_CODE="$REPLY")
+        ask "Name for your server (you and your friends see it)" "Linux private server" "${RV_NAME:-}"
+        ENV_ARGS+=(RV_NAME="$REPLY")
+    else
+        EDITION=community
+        echo
+        info "The admins contact you on Discord about the approval."
+        while :; do ask "Your Discord name" "" "${RV_CONTACT:-}"; [ -n "$REPLY" ] && break; [ "$UNATTENDED" = 1 ] && die "A community server needs RV_CONTACT (your Discord name)."; done
+        ENV_ARGS+=(RV_CONTACT="$REPLY")
+        ask "Name for your server (only the admins see it)" "" "${RV_NAME:-}"
+        [ -n "$REPLY" ] && ENV_ARGS+=(RV_NAME="$REPLY")
+    fi
+    ENV_ARGS+=(RV_EDITION="$EDITION")
+    echo
+
+    # ------------------------------------------------------------ public IP
+    bold "6. Public IP address"
+    IP="$(curl -4fsS --max-time 10 https://api.ipify.org 2>/dev/null || true)"
+    if [ -n "$IP" ]; then info "Detected: $IP (this is the address players connect to)"; fi
+    ask "Public IPv4 address" "$IP" "${RV_PUBLIC_IP:-}"
+    [[ "$REPLY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "That is not an IPv4 address."
+    ENV_ARGS+=(RV_PUBLIC_IP="$REPLY")
+    PUBLIC_IP="$REPLY"
+    echo
+
+    # ------------------------------------------------------------ modes
+    bold "7. Which game modes?"
+    # Per mode about 2.9 GB while it loads, 2.5 GB after (the server kit's Server.dll frees the
+    # data a server never uses); with memory sharing (KSM) each further mode needs about 1.8 GB either way.
+    USABLE=$(( MEM_MB - 900 ))
+    FIRST=2900; EACH=2500
+    FIT_PLAIN=$(( 1 + (USABLE - FIRST) / EACH )); [ "$USABLE" -lt "$FIRST" ] && FIT_PLAIN=1
+    FIT_KSM=$FIT_PLAIN
+    if [ "$KSM_KERNEL" = 1 ] && [ "$IS_ROOT" = 1 ] && [ "$USABLE" -ge "$FIRST" ]; then
+        FIT_KSM=$(( 1 + (USABLE - FIRST) / 1800 )); [ "$FIT_KSM" -lt "$FIT_PLAIN" ] && FIT_KSM=$FIT_PLAIN
+    fi
+    [ "$FIT_KSM" -gt 5 ] && FIT_KSM=5; [ "$FIT_PLAIN" -gt 5 ] && FIT_PLAIN=5
+    info "Each mode is its own game server. With $((MEM_MB / 1024)).$(( (MEM_MB % 1024) * 10 / 1024 )) GB of RAM about $FIT_PLAIN fit"
+    [ "$FIT_KSM" -gt "$FIT_PLAIN" ] && info "(about $FIT_KSM with memory sharing, which this installer can switch on)."
+    for i in 0 1 2 3 4; do info "  $((i + 1))) ${MODE_LABEL[$i]}"; done
+    if [ "$EDITION" = private ]; then DEF_MODES="2"; else DEF_MODES="1"; [ "$FIT_KSM" -ge 2 ] && DEF_MODES="1 2"; fi
+    [ "$FIT_KSM" -ge 5 ] && DEF_MODES="1 2 3 4 5"
+    PRE=""
+    if [ -n "${RV_MODES:-}" ]; then
+        for m in ${RV_MODES//,/ }; do
+            for i in 0 1 2 3 4; do [ "${MODES_ALL[$i]}" = "$m" ] && PRE="${PRE:+$PRE }$((i + 1))"; done
+        done
+        [ -n "$PRE" ] || die "RV_MODES lists no known mode (use solo, playground, duos, trios, squads)."
+    fi
+    ask "Modes to run (numbers separated by spaces)" "$DEF_MODES" "$PRE"
+    MODES=""
+    for n in $REPLY; do
+        [[ "$n" =~ ^[1-5]$ ]] || die "Use the numbers 1 to 5."
+        MODES="${MODES:+$MODES,}${MODES_ALL[$((n - 1))]}"
+    done
+    COUNT=$(echo "$MODES" | tr ',' '\n' | sort -u | wc -l)
+    [ "$COUNT" -gt "$FIT_KSM" ] && warn "$COUNT modes may be more than this machine can run smoothly. You can switch modes off later."
+    ENV_ARGS+=(RV_MODES="$MODES")
+    echo
+fi
+
+# ---------------------------------------------------------------- Zero Wait
+# The server kit's warm spare: a second server of the mode on its port + 100. Server kits before 2026.10.10.1
+# have none; on those the container runs server pairs instead, which need IP forwarding and network rights
+# (given when installed as root).
+bold "8. Zero Wait (no waiting between matches)"
+SWAP=""
+if [ "$IS_ROOT" = 1 ]; then
+    printf '# Rumbleverse server (Zero Wait on server kits before 2026.10.10.1): the container forwards between its game servers and the internet.\nnet.ipv4.ip_forward = 1\n' > /etc/sysctl.d/80-rvserver-forward.conf
+    sysctl -q -w net.ipv4.ip_forward=1
+fi
+if true; then
+    if [ -z "${MODES:-}" ]; then info "No modes chosen yet: switch it on later on the web page (Zero Wait switch) or with rv swap on <mode>."
+    else
+        info "Normally a mode needs a minute or two between matches while its server restarts. With Zero Wait"
+        info "a second server of that mode is already started and waiting, so players queue straight into the"
+        info "next match. It needs memory for one more server of that mode (about $((EACH / 1000)).$(( (EACH % 1000) / 100 )) GB)"
+        info "and that server's port open to players: the mode's port + 100 (Solos 7877, Duos 7879, Trios 7880, Squads 7881)."
+        # Suggest the battle royale modes (in the order chosen) that still fit next to the modes chosen.
+        LEFT=$(( USABLE - FIRST - (COUNT - 1) * EACH )); DEF_SWAP=""
+        for m in solo duos trios squads; do
+            [[ ",$MODES," == *",$m,"* ]] || continue
+            [ "$LEFT" -ge "$EACH" ] || break
+            DEF_SWAP="${DEF_SWAP:+$DEF_SWAP,}$m"; LEFT=$(( LEFT - EACH ))
+        done
+        info "Your modes: ${MODES//,/, }. ${DEF_SWAP:+Memory for Zero Wait in: ${DEF_SWAP//,/, }. }Leave empty for none."
+        ask "Modes with Zero Wait (names separated by commas, or all)" "$DEF_SWAP" "${RV_SWAP:-}"
+        for m in ${REPLY//,/ }; do
+            if [ "$m" = all ]; then SWAP="$MODES"; break; fi
+            [[ ",$MODES," == *",$m,"* ]] || die "\"$m\" is not one of your modes ($MODES)."
+            SWAP="${SWAP:+$SWAP,}$m"
+        done
+        if [ -n "$SWAP" ]; then
+            NEED=$(( FIRST + (COUNT - 1 + $(echo "$SWAP" | tr ',' '\n' | sort -u | wc -l)) * EACH ))
+            [ "$NEED" -gt "$USABLE" ] && warn "That is about $((NEED / 1024)) GB for all servers; this machine has $((MEM_MB / 1024)) GB."
+            ENV_ARGS+=(RV_SWAP="$SWAP")
+            info "Zero Wait: ${SWAP//,/, }. It can be switched per mode at any time on the web page."
+        else info "No Zero Wait for now. It can be switched on per mode at any time on the web page."; fi
+    fi
+fi
+echo
+
+# ---------------------------------------------------------------- memory sharing (KSM)
+bold "9. Memory sharing (KSM)"
+USE_KSM=0
+if [ "$KSM_KERNEL" = 0 ]; then info "Not available on this Linux kernel (needs 6.4 or newer). Skipped."
+elif [ "$IS_ROOT" = 0 ]; then info "Needs root. Skipped (run the installer with sudo to use it)."
+else
+    info "Several modes share part of their memory. With this on, each extra mode needs about"
+    info "1.8 GB. It costs some CPU, so it is only worth it with more than one mode."
+    DEF_KSM=y; [ "${COUNT:-2}" -le 1 ] && DEF_KSM=n
+    if yesno "Switch memory sharing on?" "$DEF_KSM" "$(onoff "${RV_KSM:-}")"; then
+        USE_KSM=1
+        cat > /etc/tmpfiles.d/rvserver-ksm.conf <<'EOF'
+# Kernel Samepage Merging for the Rumbleverse server (identical memory of several modes kept once).
+w /sys/kernel/mm/ksm/run - - - - 1
+w /sys/kernel/mm/ksm/pages_to_scan - - - - 1000
+w /sys/kernel/mm/ksm/use_zero_pages - - - - 1
+EOF
+        if command -v systemd-tmpfiles >/dev/null 2>&1; then systemd-tmpfiles --create /etc/tmpfiles.d/rvserver-ksm.conf
+        else echo 1 > /sys/kernel/mm/ksm/run; echo 1000 > /sys/kernel/mm/ksm/pages_to_scan; echo 1 > /sys/kernel/mm/ksm/use_zero_pages; fi
+        info "Memory sharing is on (and stays on after a reboot)."
+    fi
+fi
+echo
+
+# ---------------------------------------------------------------- web admin page
+bold "10. Web admin page"
+info "A password-protected page to manage the server from your browser (port $WEB_PORT)."
+info "Everything can also be done in the terminal with: $ENGINE exec -it $NAME rv menu"
+USE_WEB=1; yesno "Turn on the web admin page?" "y" "$(onoff "${RV_WEBUI:-}")" || USE_WEB=0
+echo
+
+# ---------------------------------------------------------------- firewall
+OPEN_PORTS=""
+[ "$USE_WEB" = 1 ] && OPEN_PORTS="$WEB_PORT/tcp"
+if [ "$IS_ROOT" = 1 ]; then
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewall-cmd -q --permanent --add-port=7777-7781/udp; firewall-cmd -q --permanent --add-port=7877-7881/udp
+        [ "$USE_WEB" = 1 ] && firewall-cmd -q --permanent --add-port="$WEB_PORT/tcp"
+        firewall-cmd -q --reload; info "Firewall (firewalld): opened UDP 7777-7781, 7877-7881 (Zero Wait)${OPEN_PORTS:+ and $OPEN_PORTS}."
+    elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+        ufw allow 7777:7781/udp >/dev/null; ufw allow 7877:7881/udp >/dev/null
+        [ "$USE_WEB" = 1 ] && ufw allow "$WEB_PORT/tcp" >/dev/null
+        info "Firewall (ufw): opened UDP 7777-7781, 7877-7881 (Zero Wait)${OPEN_PORTS:+ and $OPEN_PORTS}."
+    fi
+fi
+
+# ---------------------------------------------------------------- start
+bold "11. Starting the server"
+[ "$USE_KSM" = 1 ] && ENV_ARGS+=(RV_KSM=on)
+[ "$USE_WEB" = 0 ] && ENV_ARGS+=(RV_WEBUI=off)
+[ "$WEB_PORT" != 8080 ] && ENV_ARGS+=(RV_WEBUI_PORT="$WEB_PORT")
+
+info "Downloading the server image (about 800 MB)..."
+if ! $ENGINE pull -q "$IMAGE" >/dev/null 2>&1; then
+    $ENGINE image inspect "$IMAGE" >/dev/null 2>&1 || die "Could not download $IMAGE. Check the internet connection and try again."
+    warn "Could not download a newer image; using the one already on this machine."
+fi
+$ENGINE rm -f "$NAME" >/dev/null 2>&1 || true
+
+QUADLET=""
+if [ "$ENGINE" = podman ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    if [ "$IS_ROOT" = 1 ]; then QDIR=/etc/containers/systemd; else QDIR="$HOME/.config/containers/systemd"; fi
+    mkdir -p "$QDIR"
+    QUADLET="$QDIR/$NAME.container"
+    {
+        echo "# Rumbleverse server - written by install.sh"
+        echo "[Unit]"
+        echo "Description=Rumbleverse server"
+        echo "Wants=network-online.target"
+        echo "After=network-online.target"
+        echo
+        echo "[Container]"
+        echo "ContainerName=$NAME"
+        echo "Image=$IMAGE"
+        echo "Network=host"
+        echo "Volume=$ZIP:/game.zip:ro,z"
+        echo "Volume=$DATA:/data:Z"
+        echo "Pull=newer"   # a newer image is taken at a start; the container restarts for it when its servers are empty
+        # SYS_RESOURCE: KSM, and starting game servers at low CPU priority; NET_ADMIN SYS_ADMIN: the server pairs
+        # of server kits before 2026.10.10.1 (network namespaces and nftables)
+        CAPS="SYS_RESOURCE"; [ "$IS_ROOT" = 1 ] && CAPS="SYS_RESOURCE NET_ADMIN SYS_ADMIN"
+        [ -n "$CAPS" ] && echo "AddCapability=$CAPS"
+        [ "$IS_ROOT" = 1 ] && echo "SecurityLabelDisable=true"
+        [ "$USE_NTSYNC" = 1 ] && echo "AddDevice=/dev/ntsync"
+        for e in "${ENV_ARGS[@]}"; do echo "Environment=\"$e\""; done
+        echo
+        echo "[Service]"
+        echo "Restart=always"
+        echo "TimeoutStartSec=900"
+        echo "TimeoutStopSec=90"
+        echo
+        echo "[Install]"
+        if [ "$IS_ROOT" = 1 ]; then echo "WantedBy=multi-user.target"; else echo "WantedBy=default.target"; fi
+    } > "$QUADLET"
+    chmod 600 "$QUADLET"
+    if [ "$IS_ROOT" = 1 ]; then
+        systemctl daemon-reload
+        systemctl start "$NAME.service"
+    else
+        systemctl --user daemon-reload
+        systemctl --user start "$NAME.service"
+        loginctl enable-linger "$USER" >/dev/null 2>&1 || warn "Could not enable linger: the server may stop when you log out."
+    fi
+    info "Installed as a systemd service ($NAME.service): starts at boot, updates itself."
+else
+    ARGS=(--name "$NAME" --network host -v "$ZIP:/game.zip:ro,z" -v "$DATA:/data:Z")
+    if [ "$IS_ROOT" = 1 ]; then
+        ARGS+=(--cap-add SYS_RESOURCE --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt label=disable)
+        [ "$ENGINE" = docker ] && ARGS+=(--security-opt apparmor=unconfined)
+    else ARGS+=(--cap-add SYS_RESOURCE); fi
+    [ "$USE_NTSYNC" = 1 ] && ARGS+=(--device /dev/ntsync)
+    for e in "${ENV_ARGS[@]}"; do ARGS+=(-e "$e"); done
+    if [ "$ENGINE" = docker ] && [ "$IS_ROOT" = 1 ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+        # A systemd service that pulls a newer image at every start (docker run --pull always), so the
+        # container's own image updates (it restarts for a newer image once its servers are empty) work.
+        DOCKER_BIN="$(command -v docker)"; UNIT="/etc/systemd/system/$NAME.service"
+        {
+            echo "# Rumbleverse server - written by install.sh"
+            echo "[Unit]"
+            echo "Description=Rumbleverse server"
+            echo "Wants=network-online.target docker.service"
+            echo "After=network-online.target docker.service"
+            echo
+            echo "[Service]"
+            echo "ExecStartPre=-$DOCKER_BIN rm -f $NAME"
+            # systemd quoting: each argument in double quotes; \ and " escaped, % and $ doubled
+            sdq() { local a="$1"; a="${a//\\/\\\\}"; a="${a//\"/\\\"}"; a="${a//%/%%}"; a="${a//\$/\$\$}"; printf ' "%s"' "$a"; }
+            printf 'ExecStart=%s run --rm --pull always' "$DOCKER_BIN"; for x in "${ARGS[@]}" "$IMAGE"; do sdq "$x"; done; echo
+            echo "ExecStop=$DOCKER_BIN stop -t 80 $NAME"
+            echo "Restart=always"
+            echo "TimeoutStartSec=900"
+            echo "TimeoutStopSec=90"
+            echo
+            echo "[Install]"
+            echo "WantedBy=multi-user.target"
+        } > "$UNIT"
+        chmod 600 "$UNIT"
+        systemctl daemon-reload
+        systemctl enable --now "$NAME.service" >/dev/null 2>&1
+        QUADLET="$UNIT"
+        info "Installed as a systemd service ($NAME.service): starts at boot, updates itself."
+    else
+        $ENGINE run -d --restart=unless-stopped "${ARGS[@]}" "$IMAGE" >/dev/null
+        info "Started (restarts by itself; make sure $ENGINE starts at boot)."
+        info "Image updates: run the installer again from time to time (or pull the image and re-create the container)."
+    fi
+fi
+
+# ---------------------------------------------------------------- result
+PASS=""
+if [ "$USE_WEB" = 1 ]; then
+    for _ in $(seq 60); do
+        PASS="$($ENGINE logs "$NAME" 2>&1 | awk '/admin password/ {getline; getline; gsub(/ /, ""); print; exit}' || true)"
+        [ -n "$PASS" ] && break
+        sleep 1
+    done
+fi
+HOSTIP="${PUBLIC_IP:-$(curl -4fsS --max-time 10 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')}"
+
+echo
+bold "Done."
+echo
+if [ "$ALREADY" = 0 ]; then
+    info "The server now unpacks the game, registers itself and downloads the server kit."
+    info "That usually takes a few minutes (longer on a slow connection). It starts by itself afterwards."
+    echo
+fi
+if [ "$USE_WEB" = 1 ]; then
+    info "Web admin page:   http://$HOSTIP:$WEB_PORT"
+    if [ -n "$PASS" ]; then info "Admin password:   $PASS   (you choose your own at the first login)"
+    else info "Admin password:   see '$ENGINE logs $NAME' (only shown on the first start)"; fi
+    warn "The page uses plain HTTP. Only open port $WEB_PORT to addresses you trust."
+fi
+info "Progress / log:   $ENGINE logs -f $NAME"
+info "Terminal menu:    $ENGINE exec -it $NAME rv menu"
+if [ -n "$QUADLET" ]; then
+    if [ "$IS_ROOT" = 1 ]; then info "Service:          systemctl status $NAME"; else info "Service:          systemctl --user status $NAME"; fi
+fi
+info "Game ports:       UDP 7777-7781, and 7877-7881 for Zero Wait (also open them in your provider's firewall, if it has one)"
+echo
+if [ "${EDITION:-}" = community ]; then
+    info "Your community server waits for approval by the rVclient admins. Nothing else to do."
+elif [ "${EDITION:-}" = private ]; then
+    info "Your private server appears in your launcher: Server Status > My private servers > Join."
+fi
+echo
