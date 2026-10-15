@@ -106,7 +106,13 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
                     { 'set-cookie': `${COOKIE}=${r.token}; ${cookieAttrs}; Max-Age=43200` });
             }
             const token = cookies(req)[COOKIE];
-            const me = auth.sessionUser(token);
+            let me = auth.sessionUser(token);
+            // RV Modes for Linux on this machine: the desktop key, from this machine only and never through a
+            // tunnel or proxy (those add the visitor's address) - owner rights, named in the audit log.
+            const localKey = req.headers['x-rv-local-key'];
+            if (!me && localKey && LOOPBACK.has(req.socket.remoteAddress || '') && !req.headers['cf-connecting-ip'] &&
+                !req.headers['x-forwarded-for'] && auth.localKeyMatches(localKey))
+                me = { key: '(desktop)', name: 'RV Modes (desktop)', role: 'owner', roleName: 'Owner', perms: [], mustChange: false };
             if (!me) return fail(401, 'Please log in.', { upgraded: auth.upgradedFromSinglePassword() });
             const by = me.name;
             if (url.pathname === '/api/logout' && req.method === 'POST') {
@@ -234,6 +240,7 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
         }
     };
 
+    auth.ensureLocalKey();
     const bind = process.env.RV_WEBUI_BIND || '127.0.0.1';
     const servers = [http.createServer(handler(false))];
     servers[0].listen(port, bind, () => log(`[rv] admin panel on http://${bind}:${port}${bind === '127.0.0.1' ? ' (this machine only - see README: Securing the admin panel)' : ''}`));

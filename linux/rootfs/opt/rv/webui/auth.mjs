@@ -282,5 +282,18 @@ export function deleteRole(by, id, ip) {
     audit({ user: by, role: (load().users[key(by)] || {}).role || 'owner', action: 'delete role', target: name, ip });
     return { ok: true };
 }
+// RV Modes for Linux (the desktop app on this machine) signs in with a key file in the server's data folder:
+// only the box owner can read it (state/desktop.key, mode 600). It works only from this machine (server.mjs).
+export const LOCAL_KEY_FILE = join(STATE_DIR, 'desktop.key');
+export function ensureLocalKey() {
+    ensureDirs();
+    if (!existsSync(LOCAL_KEY_FILE)) writeFileSync(LOCAL_KEY_FILE, randomBytes(32).toString('hex'), { mode: 0o600 });
+}
+export function localKeyMatches(k) {
+    try {
+        const want = Buffer.from(readFileSync(LOCAL_KEY_FILE, 'utf8').trim()), got = Buffer.from(String(k || '').trim());
+        return want.length === 64 && got.length === want.length && timingSafeEqual(got, want);
+    } catch { return false; }
+}
 export const upgradedFromSinglePassword = () => load().upgradedFrom === 'single-password' && !hasOwner();
 export const authFileExists = () => existsSync(AUTH_FILE);
