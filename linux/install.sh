@@ -9,7 +9,8 @@
 #
 # Running it again later changes nothing that is already set up; it can re-create the container.
 #
-# Every question can be answered in advance through an environment variable (RV_GAME_ZIP,
+# Every question can be answered in advance through an environment variable (RV_GAME_ZIP or
+# RV_GAME_DIR = an unpacked game folder, e.g. the one the rVclient player setup uses,
 # RV_DATA_DIR, RV_EDITION=community|private, RV_SETUP_CODE, RV_CONTACT, RV_NAME, RV_PUBLIC_IP,
 # RV_MODES=solo,duos,..., RV_SWAP=solo,... (Zero Wait), RV_KSM=on|off, RV_WEBUI=on|off).
 # With RV_UNATTENDED=1 it never asks: unanswered questions take the suggested answer.
@@ -91,14 +92,39 @@ if [ "$IS_ROOT" = 0 ]; then
 fi
 echo
 
-# ---------------------------------------------------------------- game zip
-bold "2. Your game zip"
-ZIP=""
-for f in "${RV_GAME_ZIP:-}" ./Rumbleverse*.zip ~/Rumbleverse*.zip ~/Downloads/Rumbleverse*.zip /root/Rumbleverse*.zip; do
-    [ -n "$f" ] && [ -f "$f" ] && { ZIP="$(readlink -f "$f")"; break; }
-done
-while :; do
-    ask "Where is your Rumbleverse game zip?" "$ZIP" "${RV_GAME_ZIP:-}"
+# ---------------------------------------------------------------- game zip or game folder
+bold "2. Your game files"
+# An unpacked game folder works too (no 11 GB zip needed): any folder that has
+# Rumbleverse/Binaries/Win64/RumbleverseClient-Win64-Shipping.exe in it or one level below. It is mounted
+# read-only and copied into the server's folder; your own folder is never changed.
+GAME_EXE_REL="Rumbleverse/Binaries/Win64/RumbleverseClient-Win64-Shipping.exe"
+game_dir_of() {   # a folder (or the folder one level below it) holding the game -> its path
+    local d="$1" c
+    [ -n "$d" ] && [ -d "$d" ] || return 1
+    for c in "$d" "$d"/*/; do c="${c%/}"; [ -f "$c/$GAME_EXE_REL" ] && { readlink -f "$c"; return 0; }; done
+    return 1
+}
+ZIP=""; GAME_DIR=""
+if [ -n "${RV_GAME_DIR:-}" ]; then
+    GAME_DIR="$(game_dir_of "${RV_GAME_DIR/#\~/$HOME}")" || die "No $GAME_EXE_REL under ${RV_GAME_DIR}."
+else
+    for f in "${RV_GAME_ZIP:-}" ./Rumbleverse*.zip ~/Rumbleverse*.zip ~/Downloads/Rumbleverse*.zip /root/Rumbleverse*.zip; do
+        [ -n "$f" ] && [ -f "$f" ] && { ZIP="$(readlink -f "$f")"; break; }
+    done
+    # No zip around: the folder the rVclient player setup (Linux) points at, or the usual unpacked places.
+    if [ -z "$ZIP" ] && [ -z "${RV_GAME_ZIP:-}" ]; then
+        # Run with sudo, ~ is /root: look in the home of the user who ran sudo.
+        USER_HOME="$HOME"; [ -n "${SUDO_USER:-}" ] && USER_HOME="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
+        for f in "$(sed -n 's#^GAME=\(.*\)/Rumbleverse/Binaries/Win64/.*#\1#p' "$USER_HOME/.config/rvclient/linux.conf" 2>/dev/null)" \
+                 "$USER_HOME"/Downloads/Rumbleverse-client* "$USER_HOME"/Rumbleverse-client* /root/Rumbleverse-client*; do
+            GAME_DIR="$(game_dir_of "$f")" && break; GAME_DIR=""
+        done
+    fi
+fi
+while [ -z "$GAME_DIR" ]; do
+    ask "Where is your Rumbleverse game zip (or unpacked game folder)?" "$ZIP" "${RV_GAME_ZIP:-}"
+    if GAME_DIR="$(game_dir_of "${REPLY/#\~/$HOME}")"; then break; fi
+    GAME_DIR=""
     ZIP="$(readlink -f "${REPLY/#\~/$HOME}" 2>/dev/null || true)"
     if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
         [ "$UNATTENDED" = 1 ] || [ -n "${RV_GAME_ZIP:-}" ] && die "No game zip at ${RV_GAME_ZIP:-the usual places}."
@@ -111,7 +137,13 @@ while :; do
     fi
     break
 done
-info "Using $ZIP (${SIZE_MB} MB)"
+if [ -n "$GAME_DIR" ]; then
+    info "Using your game folder $GAME_DIR (copied into the server's folder; yours is not changed)"
+    GAME_MOUNT="$GAME_DIR:/game:ro,z"
+else
+    info "Using $ZIP (${SIZE_MB} MB)"
+    GAME_MOUNT="$ZIP:/game.zip:ro,z"
+fi
 echo
 
 # The zip is mounted with ":ro,z": on SELinux systems (Fedora, RHEL, CoreOS) a container may only
@@ -328,7 +360,7 @@ if [ "$ENGINE" = podman ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/s
         echo "ContainerName=$NAME"
         echo "Image=$IMAGE"
         echo "Network=host"
-        echo "Volume=$ZIP:/game.zip:ro,z"
+        echo "Volume=$GAME_MOUNT"
         echo "Volume=$DATA:/data:Z"
         echo "Pull=newer"   # a newer image is taken at a start; the container restarts for it when its servers are empty
         # SYS_RESOURCE: KSM, and starting game servers at low CPU priority; NET_ADMIN SYS_ADMIN: the server pairs
@@ -358,7 +390,7 @@ if [ "$ENGINE" = podman ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/s
     fi
     info "Installed as a systemd service ($NAME.service): starts at boot, updates itself."
 else
-    ARGS=(--name "$NAME" --network host -v "$ZIP:/game.zip:ro,z" -v "$DATA:/data:Z")
+    ARGS=(--name "$NAME" --network host -v "$GAME_MOUNT" -v "$DATA:/data:Z")
     if [ "$IS_ROOT" = 1 ]; then
         ARGS+=(--cap-add SYS_RESOURCE --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt label=disable)
         [ "$ENGINE" = docker ] && ARGS+=(--security-opt apparmor=unconfined)

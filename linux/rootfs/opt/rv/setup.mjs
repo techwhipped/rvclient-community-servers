@@ -130,17 +130,38 @@ function hostId() {
 }
 
 // ---- steps ----
+// An unpacked game folder mounted at /game (install.sh RV_GAME_DIR): the game, in it or one level below.
+const GAME_DIR = '/game';
+function gameDirRoot() {
+    const has = d => existsSync(join(d, 'Rumbleverse', 'Binaries', 'Win64', GAME_EXE));
+    try {
+        if (has(GAME_DIR)) return GAME_DIR;
+        for (const n of readdirSync(GAME_DIR)) if (has(join(GAME_DIR, n))) return join(GAME_DIR, n);
+    } catch { /* not mounted */ }
+    return null;
+}
+
 export async function installGameFiles(zip, log) {
     if (gameInstalled()) { log(`Game files already in place: ${SERVER}`); return; }
-    if (!existsSync(zip)) throw new Error(`Game zip not found at ${zip}. Mount your zip there (see README).`);
     const unz = join(DATA, '_game-unpack');
     rmSync(unz, { recursive: true, force: true });
     mkdirSync(unz, { recursive: true });
-    log(`Unpacking ${zip} (about 11 GB, this takes a few minutes)...`);
-    await run('bsdtar', ['-xf', zip, '-C', unz]);
     let root = null;
-    for (const f of walk(unz)) {
-        if (f.endsWith(`/Rumbleverse/Binaries/Win64/${GAME_EXE}`)) { root = dirname(dirname(dirname(dirname(f)))); break; }
+    const dirRoot = existsSync(zip) ? null : gameDirRoot();
+    if (dirRoot) {
+        // Copied, not used in place: the client-only files are dropped below, and the player's own folder
+        // (mounted read-only) stays exactly as it is.
+        log(`Copying your game folder (about 11 GB, this takes a few minutes)...`);
+        root = join(unz, 'game');
+        mkdirSync(root, { recursive: true });
+        await run('cp', ['-a', dirRoot + '/.', root + '/']);
+    } else {
+        if (!existsSync(zip)) throw new Error(`Game zip not found at ${zip}. Mount your zip there, or your unpacked game folder at ${GAME_DIR} (see README).`);
+        log(`Unpacking ${zip} (about 11 GB, this takes a few minutes)...`);
+        await run('bsdtar', ['-xf', zip, '-C', unz]);
+        for (const f of walk(unz)) {
+            if (f.endsWith(`/Rumbleverse/Binaries/Win64/${GAME_EXE}`)) { root = dirname(dirname(dirname(dirname(f)))); break; }
+        }
     }
     if (!root) throw new Error(`No Rumbleverse/Binaries/Win64/${GAME_EXE} inside the zip`);
     rmSync(SERVER, { recursive: true, force: true });
