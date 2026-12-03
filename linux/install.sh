@@ -476,6 +476,9 @@ bold "11. Starting the server"
 MID="$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || true)"
 MID="$(printf '%s' "$MID" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 [ -n "$MID" ] && ENV_ARGS+=(RV_HOST_ID="$(printf 'rv-host:%s' "$MID" | sha256sum | cut -c1-64)")
+# The host's distribution for the admin panel's "Machine:" line (the container itself only knows Alpine).
+HOST_OS="$(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-}" | tr -cd '[:print:]' | cut -c1-60)"
+[ -n "$HOST_OS" ] && ENV_ARGS+=(RV_HOST_OS="$HOST_OS")
 [ "$USE_WEB" = 0 ] && ENV_ARGS+=(RV_WEBUI=off)
 [ "$WEB_PUBLIC" = 1 ] && ENV_ARGS+=(RV_WEBUI_PUBLIC=1)
 [ "$WEB_PUBLIC" = 1 ] && [ "$HTTPS_PORT" != 8443 ] && ENV_ARGS+=(RV_WEBUI_HTTPS_PORT="$HTTPS_PORT")
