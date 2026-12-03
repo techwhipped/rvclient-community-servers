@@ -75,8 +75,15 @@ Write-Host "Disk: write $w MB/s, read $rd MB/s"
 Add-Result 'Disk speed' "write $w / read $rd MB/s" ($(if ($w -ge 150) {'PASS'} elseif ($w -ge 60) {'WARN'} else {'FAIL'})) 'under 60 MB/s = HDD-like, slow boots'
 
 # ---- Network -----------------------------------------------------------------------------
-Line "Network (ping NYC + internet, download test)..."
-foreach ($t in @(@{n='NYC game servers'; h='185.150.190.30'}, @{n='Internet (1.1.1.1)'; h='1.1.1.1'})) {
+Line "Network (backend + internet, download test)..."
+# The backend through Cloudflare (the address every server uses) - an HTTPS answer, not a ping to a server address.
+try {
+    $times = foreach ($i in 1..5) { $sw = [Diagnostics.Stopwatch]::StartNew(); $null = Invoke-WebRequest 'https://game.rvclient.com/health' -UseBasicParsing -TimeoutSec 10; $sw.ElapsedMilliseconds }
+    $avg = [math]::Round(($times | Measure-Object -Average).Average)
+    Write-Host "Backend (game.rvclient.com): answers, avg $avg ms"
+    Add-Result 'Backend reachable' "avg $avg ms" ($(if ($avg -le 400) {'PASS'} else {'WARN'})) 'the server reports to the backend through this'
+} catch { Add-Result 'Backend reachable' 'no answer' 'FAIL' "game.rvclient.com did not answer: $($_.Exception.Message)" }
+foreach ($t in @(@{n='Internet (1.1.1.1)'; h='1.1.1.1'})) {
     $p = Test-Connection -ComputerName $t.h -Count 10 -ErrorAction SilentlyContinue
     if ($p) {
         $ms = $p | ForEach-Object { if ($_.ResponseTime -ne $null) { $_.ResponseTime } else { $_.Latency } }

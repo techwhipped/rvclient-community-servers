@@ -31,24 +31,31 @@
 #    -InstallDir C:\RVServer       -GameDir <Rumbleverse folder>
 #    -GameZip <zip>   -GameUrl <direct download link to a zip>
 #    -Name "My Box"   -Contact "discordname"   -Region us-east-1   -PublicIp 1.2.3.4
-#    -Modes solo,playground        -Backend http://185.150.190.30:9977
+#    -Modes solo,playground        -Backend https://game.rvclient.com
 #    -Unattended (no questions; defaults + given options)   -NoStart
 #    -KitDir <folder>  install the server kit from a folder (manifest.json + zip) instead of
 #                      downloading it through the backend (testing / offline)
 #    -SkipSystemChanges (no admin rights needed: skips firewall, auto-start task and
 #                        runtime install - for a trial run or when you do those yourself)
+#    Servers and ports (passed to setup-box.mjs; every port is checked before anything is written):
+#    -Count solo=2      several servers of a mode (solo-01, solo-02, ...)
+#    -PortBase 7777     -Ports solo=7777,solo-02=7790     -SpareOffset 100   -SparePorts solo-02=9102
+#    -Custom 2          custom-match servers (custom-01, custom-02, ...; 0 = none, auto = the backend decides:
+#                       our own boxes run one, community boxes none until you set it); on the first
+#                       Battle Royale port + 200 and up. Each needs about 3.5 GB of free RAM.
 #
 #  Private play (friends/family over LAN, Tailscale or Radmin VPN): use -Edition Private.
 #  Such a server is never put into our public matchmaking.
 # ============================================================================
 param(
     [ValidateSet('Community', 'Official', 'Private')][string]$Edition = 'Community',
-    [string]$Backend = 'http://185.150.190.30:9977',
+    [string]$Backend = 'https://game.rvclient.com',
     [string]$InstallDir = 'C:\RVServer',
     [string]$GameDir = '', [string]$GameZip = '', [string]$GameUrl = '',
     [ValidateSet('', 'Copy', 'Link')][string]$GameFiles = '',
     [string]$Name = '', [string]$Contact = '', [string]$Region = '', [string]$PublicIp = '',
     [string]$Modes = '', [string]$AdminToken = '', [string]$NodeId = '', [string]$NodeKey = '', [string]$SetupCode = '', [string]$KitDir = '',
+    [string]$Count = '', [string]$PortBase = '', [string]$Ports = '', [string]$SpareOffset = '', [string]$SparePorts = '', [string]$Custom = '',
     [switch]$Unattended, [switch]$NoStart, [switch]$SkipSystemChanges, [switch]$Auto, [switch]$ForceCommunity
 )
 $ErrorActionPreference = 'Stop'
@@ -76,7 +83,12 @@ if (-not $PSBoundParameters.ContainsKey('InstallDir')) {
     $prev = $null
     $markerFile = Join-Path $env:ProgramData 'RVServer\install.json'
     if (Test-Path $markerFile) { try { $prev = (Get-Content -Raw $markerFile) -replace '^﻿', '' | ConvertFrom-Json } catch { } }
+    # Older installs have no marker file: look for an RVServer folder (with its setup state) on every fixed drive.
+    $oldDir = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady } |
+        ForEach-Object { Join-Path $_.Name 'RVServer' } |
+        Where-Object { (Test-Path (Join-Path $_ 'setup-state.json')) -and (Test-Path (Join-Path $_ 'server')) }) | Select-Object -First 1
     if ($prev -and $prev.installDir -and (Test-Path (Join-Path $prev.installDir 'server'))) { $InstallDir = $prev.installDir }
+    elseif ($oldDir) { $InstallDir = $oldDir }
     else {
         $gameDrive = ''
         $probe = if ($GameDir) { $GameDir } else { '' }
@@ -119,6 +131,7 @@ Start-Transcript -Path (Join-Path $InstallDir 'setup.log') -Append | Out-Null
 
 function Step($t) { Write-Host ''; Write-Host "== $t" -ForegroundColor Cyan }
 function Info($t) { Write-Host "   $t" }
+function Warn($t) { Write-Host "   $t" -ForegroundColor Yellow }
 function Fail($t) { Write-Host ''; Write-Host "SETUP STOPPED: $t" -ForegroundColor Red; Write-Host "Log: $(Join-Path $InstallDir 'setup.log')"; Stop-Transcript | Out-Null; if (-not $Unattended) { Read-Host 'Press Enter to close' }; exit 1 }
 # -Auto (what Setup-RVServer.bat uses): every question takes its automatic answer, but the window
 # still waits at the end so the owner can read the result. -Always: asked even then (a setup code).
@@ -127,18 +140,35 @@ function Ask($q, $def, [switch]$Always) {
     $a = Read-Host ("   $q" + $(if ($def) { " [$def]" } else { '' }))
     if ([string]::IsNullOrWhiteSpace($a)) { return $def } else { return $a.Trim() }
 }
+# NYC's own address may be closed to unknown addresses (the backend port lock): a new box then reaches the same backend
+# through Cloudflare. Only when the direct address does not answer at all - a backend error reply is never retried.
+$BackendFallback = if ($Backend -match '^https?://185\.150\.190\.30(:\d+)?/?$') { 'https://game.rvclient.com' } else { '' }
+function NoAnswer($err) { $null -eq $err.Exception.Response -and -not "$($err.ErrorDetails.Message)" }
 function PostJson($route, $body) {
     $json = $body | ConvertTo-Json -Compress -Depth 5
     try { return Invoke-RestMethod -Method Post -Uri ($Backend.TrimEnd('/') + $route) -ContentType 'application/json' -Body $json -TimeoutSec 60 }
     catch {
+        if ($BackendFallback -and (NoAnswer $_)) {
+            try { return Invoke-RestMethod -Method Post -Uri ($BackendFallback + $route) -ContentType 'application/json' -Body $json -TimeoutSec 60 }
+            catch { }
+        }
         $msg = $_.Exception.Message
-        try { $r = $_.ErrorDetails.Message | ConvertFrom-Json; if ($r.error) { $msg = $r.error } } catch { }
+        # The backend's reason ({"error": ...}). Windows PowerShell 5.1 does not always fill ErrorDetails:
+        # read the response body itself then (2026-11-16: a host saw only "(403) Forbidden").
+        $text = "$($_.ErrorDetails.Message)"
+        if (-not $text) { try { $text = (New-Object IO.StreamReader($_.Exception.Response.GetResponseStream())).ReadToEnd() } catch { } }
+        try { $r = $text | ConvertFrom-Json; if ($r.error) { $msg = $r.error } } catch { }
         throw $msg
     }
 }
 function Sha256($p) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLower() }
 $Tar = Join-Path $env:SystemRoot 'System32\tar.exe'
 
+# Run again on an installed server: it keeps its own edition unless -Edition is given. (Before, a private
+# server run again without -Edition Private was set up as a community one - firewall open to everyone.)
+if (-not $PSBoundParameters.ContainsKey('Edition') -and (Test-Path $StateFile)) {
+    try { $se = "$((Get-Content $StateFile -Raw | ConvertFrom-Json).edition)"; if (@('Community', 'Official', 'Private') -contains $se) { $Edition = $se } } catch { }
+}
 Write-Host ''
 Write-Host '  Rumbleverse server setup' -ForegroundColor Green
 Write-Host "  Edition: $Edition    Install folder: $InstallDir"
@@ -152,6 +182,99 @@ if ($Edition -eq 'Community') {
 }
 $state = @{}
 if (Test-Path $StateFile) { $state = Get-Content $StateFile -Raw | ConvertFrom-Json }
+
+# ---- an installed server still on the backend's old address (2026-12-01) ------------------------
+# Servers set up before late November call our backend at 185.150.190.30, which no longer answers, so their
+# supervisor says "backend unreachable" and the launcher's Update cannot reach them. Their settings move to
+# game.rvclient.com here (the game servers' BackendUrl= stays plain http - Server.dll has no TLS). A copy of
+# every changed file is kept. Encoding and line endings are kept as they were.
+$OldBackend = 'https?://185\.150\.190\.30(:\d+)?/?'
+$script:AddressMoved = $false
+function Move-OffOldBackend {
+    $files = @()
+    if (Test-Path (Join-Path $Sup 'ds-instances.json')) { $files += (Join-Path $Sup 'ds-instances.json') }
+    if (Test-Path $Win64) { $files += @(Get-ChildItem -LiteralPath $Win64 -Filter 'Config*.ini' -File | ForEach-Object { $_.FullName }) }
+    if (Test-Path $StateFile) { $files += $StateFile }
+    $mk = Join-Path $env:ProgramData 'RVServer\install.json'
+    if (Test-Path $mk) { $files += $mk }
+    $todo = @($files | Where-Object { [IO.File]::ReadAllText($_) -match $OldBackend })
+    if (-not $todo.Count) { return }
+    Step 'Moving your server to our backend''s new address'
+    $bak = Join-Path $InstallDir ('_backup-address-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    New-Item -ItemType Directory -Force $bak | Out-Null
+    foreach ($f in $todo) {
+        $bytes = [IO.File]::ReadAllBytes($f)
+        $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+        $t = if ($bom) { [Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) } else { [Text.Encoding]::UTF8.GetString($bytes) }
+        $new = if ($f -like '*.ini') { [regex]::Replace($t, '(?m)^(BackendUrl[ \t]*=[ \t]*)' + $OldBackend, '${1}http://game.rvclient.com') }
+               else { [regex]::Replace($t, $OldBackend, 'https://game.rvclient.com') }
+        if ($f -like '*.json') { try { $null = $new | ConvertFrom-Json } catch { Warn "Left $(Split-Path $f -Leaf) as it was (it would not be valid JSON)"; continue } }
+        Copy-Item -LiteralPath $f -Destination (Join-Path $bak ((Split-Path $f -Leaf) -replace '^install\.json$', 'install.json.programdata')) -Force
+        [IO.File]::WriteAllText($f, $new, (New-Object Text.UTF8Encoding($bom)))
+        Info "updated $(Split-Path $f -Leaf)"
+    }
+    $script:AddressMoved = $true
+    Info "Your server now uses game.rvclient.com (copies of the old files: $bak)"
+}
+# The new address only reaches running servers when they start again. Used when the kit itself is already new.
+function Restart-ThisServer {
+    $instFile = Join-Path $Sup 'ds-instances.json'
+    $was = $false
+    try {
+        $ic = (Get-Content -Raw $instFile) -replace '^\uFEFF', '' | ConvertFrom-Json
+        $port = if ($ic.adminPort) { $ic.adminPort } else { 9988 }
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/shutdown" -Headers @{ 'x-admin-token' = "$($ic.adminToken)" } -TimeoutSec 10 | Out-Null
+        $was = $true
+        for ($i = 0; $i -lt 30; $i++) { Start-Sleep 1; try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/instances" -Headers @{ 'x-admin-token' = "$($ic.adminToken)" } -TimeoutSec 2 | Out-Null } catch { break } }
+    } catch { }
+    foreach ($gp in @(Get-Process RumbleverseClient-Win64-Shipping -ErrorAction SilentlyContinue)) {
+        try {
+            if (-not $gp.Path -or -not $gp.Path.StartsWith($Server, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ((Get-CimInstance Win32_Process -Filter "ProcessId=$($gp.Id)").CommandLine -notmatch 'RVInstance=') { continue }
+            $was = $true; $gp.Kill(); $gp.WaitForExit(5000) | Out-Null
+        } catch { }
+    }
+    if ($was -and -not $NoStart) {
+        Start-Process cmd.exe -ArgumentList '/c', "`"$(Join-Path $Win64 'Start-AllModes.bat')`"" -WorkingDirectory $Win64
+        Info 'Your servers are starting again with the new address.'
+    } else { Info "Start your server from rV Modes (or Start-AllModes.bat in $Win64) when you want it." }
+}
+if ($state.nodeId -and (Test-Path (Join-Path $Sup 'ds-instances.json'))) { Move-OffOldBackend }
+
+# ---- a server is already installed: offer a quick update -------------------------------------
+# Run again on a PC that already has a server (older installs too): say which server kit it runs and
+# which one is newest, and offer to update just the kit - same settings, modes and registration, no game
+# files or questions. (Not for -Unattended runs, -KitDir test kits or a -NodeId given on the command line.)
+$QuickUpdate = $false
+$HaveKit = ''
+if (Test-Path (Join-Path $Server 'rv-server.version')) { $HaveKit = (Get-Content (Join-Path $Server 'rv-server.version') -Raw).Trim() }
+# Only a setup that got to the end counts (its configs wrote ds-instances.json): a setup that stopped
+# halfway (2026-11-16: USA Central refused at "Configs") runs the full setup again, not a kit-only update.
+if ($state.nodeId -and $state.nodeKey -and -not $Unattended -and -not $KitDir -and -not $NodeId -and
+    (Test-Path (Join-Path $Win64 'RumbleverseClient-Win64-Shipping.exe')) -and
+    (Test-Path (Join-Path $Sup 'ds-instances.json'))) {
+    Step 'Your server is already installed'
+    Info "Folder: $Server"
+    Info ("Edition: $Edition    Server kit: " + $(if ($HaveKit) { $HaveKit } else { 'unknown (an older install)' }))
+    $newest = ''; $gone = $false
+    try { $newest = "$((PostJson '/nodes/update/manifest' @{ nodeId = $state.nodeId; key = $state.nodeKey }).manifest.version)" }
+    catch { if ("$_" -match 'Unknown node|bad key') { $gone = $true } else { Warn "Could not ask our backend for the newest server kit: $_" } }
+    if ($gone) { Info 'This server is no longer registered with us - the full setup below registers it again.' }
+    elseif ($newest -and $HaveKit -eq $newest) {
+        Write-Host "   It is up to date (newest server kit: $newest)." -ForegroundColor Green
+        if ((Ask 'Run the full setup again anyway (game files, settings, firewall)? (y/N)' 'n' -Always) -notmatch '^\s*y') {
+            if ($script:AddressMoved) { Restart-ThisServer } else { Info 'Nothing was changed.' }; Stop-Transcript | Out-Null; Read-Host 'Press Enter to close'; exit 0
+        }
+    } elseif ($newest) {
+        Write-Host "   A newer server kit is out: $newest" -ForegroundColor Yellow
+        Info 'Updating keeps your settings, modes and registration. Running servers are stopped for it and started again.'
+        if ((Ask "Update your server to $newest now? (Y/n)" 'y' -Always) -notmatch '^\s*n') { $QuickUpdate = $true }
+        elseif ((Ask 'Run the full setup again instead? (y/N)' 'n' -Always) -notmatch '^\s*y') {
+            if ($script:AddressMoved) { Restart-ThisServer } else { Info 'Nothing was changed.' }; Stop-Transcript | Out-Null; Read-Host 'Press Enter to close'; exit 0
+        }
+    }
+    if ($QuickUpdate) { $NodeId = $state.nodeId; $NodeKey = $state.nodeKey }
+}
 
 # Community servers in public matchmaking must run on a VPS / dedicated server. On a HOME
 # connection a private server (you + friends over Tailscale / Radmin VPN) is what works - so a
@@ -193,19 +316,205 @@ if ($Edition -eq 'Community' -and -not $ForceCommunity -and -not $state.nodeId -
 }
 
 # ---- 1. Node.js -------------------------------------------------------------------------
+# Always the newest LTS, asked for at run time rather than pinned here - a pin goes stale and
+# every box set up afterwards inherits whatever was wrong with it. $NodeFallback is only for a
+# box that cannot reach nodejs.org; keep it at or above the newest known security fix.
+# $NodeFixedOn is the first SAFE version of each line: below it, setup updates Node even if one
+# is already installed. 22.23.4 / 24.22.1 / 26.12.1 fix CVE-2026-111497, remote code execution in
+# the Brotli decoder (Node.js security release, 2026-10-21).
 Step 'Node.js'
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) {
-    Info 'Not installed - downloading Node.js 22 LTS...'
-    $msi = Join-Path $env:TEMP 'node-lts-x64.msi'
-    Invoke-WebRequest -Uri 'https://nodejs.org/dist/v22.12.0/node-v22.12.0-x64.msi' -OutFile $msi -UseBasicParsing
-    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
-    if ($p.ExitCode -ne 0) { Fail "Node.js install failed (msiexec exit $($p.ExitCode))" }
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-    $node = Get-Command node -ErrorAction SilentlyContinue
-    if (-not $node) { Fail 'Node.js installed but not found on PATH - restart the PC and run setup again.' }
+$NodeFallback = [version]'24.22.1'
+$NodeFixedOn  = @{ 22 = [version]'22.23.4'; 24 = [version]'24.22.1'; 26 = [version]'26.12.1' }
+
+function Get-InstalledNode {
+    $out = $null
+    try { $out = & node --version } catch { }
+    if (-not $out) { return $null }
+    try { return [version](("$out" -replace '^v', '').Trim()) } catch { return $null }
 }
+function Get-NewestNodeLts {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 30
+        # Newest first; "lts" is false on non-LTS lines and the codename on LTS ones.
+        $newest = $index | Where-Object { $_.lts } | Select-Object -First 1
+        if ($newest) { return [version](($newest.version -replace '^v', '').Trim()) }
+    } catch { Info "Could not reach nodejs.org ($($_.Exception.Message))" }
+    return $null
+}
+function Install-Node($ver) {
+    $name = "node-v$ver-x64.msi"
+    $msi  = Join-Path $env:TEMP $name
+    Invoke-WebRequest -Uri "https://nodejs.org/dist/v$ver/$name" -OutFile $msi -UseBasicParsing
+    # Check it against the published checksum before running an installer as Administrator.
+    try {
+        $sums = (Invoke-WebRequest -Uri "https://nodejs.org/dist/v$ver/SHASUMS256.txt" -UseBasicParsing -TimeoutSec 60).Content
+        $want = ($sums -split "`n" | Where-Object { $_ -match ([regex]::Escape($name) + '\s*$') } |
+                 Select-Object -First 1) -replace '\s.*$', ''
+        if (-not $want) { throw "no checksum line for $name" }
+        if ((Get-FileHash -Path $msi -Algorithm SHA256).Hash -ine $want) { throw 'checksum does not match' }
+    } catch {
+        Remove-Item $msi -Force -ErrorAction SilentlyContinue
+        Fail "Node.js installer failed its checksum check ($($_.Exception.Message)) - it was not run."
+    }
+    $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart') -Wait -PassThru
+    Remove-Item $msi -Force -ErrorAction SilentlyContinue
+    return $p.ExitCode
+}
+
+$nodeVer = Get-InstalledNode
+$wanted  = Get-NewestNodeLts
+if (-not $wanted) { $wanted = $NodeFallback; Info "Using the version this script ships with: v$wanted" }
+
+$needed = $null
+if (-not $nodeVer) {
+    Info "Not installed - downloading Node.js v$wanted (newest LTS)..."
+    $needed = $wanted
+} elseif (-not $NodeFixedOn.ContainsKey($nodeVer.Major)) {
+    Warn "Node.js $nodeVer is on a line that is no longer supported and gets no security fixes."
+    Info "Updating to v$wanted..."
+    $needed = $wanted
+} elseif ($nodeVer -lt $NodeFixedOn[$nodeVer.Major]) {
+    Warn "Node.js $nodeVer is older than $($NodeFixedOn[$nodeVer.Major]), which fixes CVE-2026-111497"
+    Warn '(remote code execution in the Brotli decoder).'
+    Info "Updating to v$wanted..."
+    $needed = $wanted
+}
+
+if ($needed) {
+    $code = Install-Node $needed
+    if ($code -eq 0 -or $code -eq 3010) {
+        if ($code -eq 3010) { Warn 'Node.js is installed, but Windows wants a reboot to finish it.' }
+        $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    } elseif ($nodeVer) {
+        # There was a working Node before, so a failed update is not worth stopping setup over.
+        Warn "Node.js update failed (msiexec exit $code) - carrying on with $nodeVer. Update it by hand from https://nodejs.org."
+    } else {
+        Fail "Node.js install failed (msiexec exit $code)"
+    }
+}
+
+$node = Get-Command node -ErrorAction SilentlyContinue
+if (-not $node) { Fail 'Node.js installed but not found on PATH - restart the PC and run setup again.' }
 Info ("Node.js " + (& node --version))
+
+# ---- server kit (step 4, and the quick update) ----------------------------------------------
+function Install-Kit {
+# -KitDir <folder with manifest.json + the kit zip>: install the kit from there instead of
+# downloading it (testing before kits are served, or an offline box). Hashes are still checked.
+if ($KitDir) {
+    Step "Server kit (from $KitDir)"
+    $mf = Join-Path $KitDir 'manifest.json'
+    if (-not (Test-Path $mf)) { Fail "No manifest.json in $KitDir" }
+    $m = Get-Content $mf -Raw | ConvertFrom-Json
+} else {
+    Step 'Server kit (through our backend)'
+    try { $m = (PostJson '/nodes/update/manifest' @{ nodeId = $NodeId; key = $NodeKey }).manifest }
+    catch { Fail "Could not get the server kit: $_  (not served by this backend yet? use -KitDir <folder with manifest.json + zip>)" }
+}
+$have = ''
+if (Test-Path (Join-Path $Server 'rv-server.version')) { $have = (Get-Content (Join-Path $Server 'rv-server.version') -Raw).Trim() }
+if ($have -eq $m.version) { Info "Already on server kit $have" } else {
+    Info "Server kit $($m.version) ($([math]::Round($m.size / 1MB)) MB)"
+    if ($KitDir) {
+        $zip = Join-Path $KitDir $m.package
+        if (-not (Test-Path $zip)) { Fail "Kit zip $($m.package) is not in $KitDir" }
+    } else {
+        $zip = Join-Path $InstallDir $m.package
+        $json = @{ nodeId = $NodeId; key = $NodeKey; version = $m.version } | ConvertTo-Json -Compress
+        try { Invoke-WebRequest -Method Post -Uri ($Backend.TrimEnd('/') + '/nodes/update/package') -ContentType 'application/json' -Body $json -OutFile $zip -UseBasicParsing -TimeoutSec 3600 }
+        catch { if ($BackendFallback -and (NoAnswer $_)) { Invoke-WebRequest -Method Post -Uri ($BackendFallback + '/nodes/update/package') -ContentType 'application/json' -Body $json -OutFile $zip -UseBasicParsing -TimeoutSec 3600 } else { throw } }
+    }
+    if ((Sha256 $zip) -ne $m.sha256) { if (-not $KitDir) { Remove-Item $zip -Force }; Fail 'The kit does not match its SHA-256 - not installed. Try again.' }
+    $stage = Join-Path $InstallDir '_kit'
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    & $Tar -xf $zip -C $stage
+    if ($LASTEXITCODE -ne 0) { Fail 'Could not unpack the server kit' }
+    foreach ($f in $m.files) {
+        $p = Join-Path $stage ($f.path -replace '/', '\')
+        if (-not (Test-Path $p) -or (Sha256 $p) -ne $f.sha256) { Fail "Kit file failed its SHA-256 check: $($f.path)" }
+    }
+    # Re-run on a working box: rV Modes may be open and the servers running (Server.dll loaded).
+    # Close rV Modes (reopened below); a file still in use is renamed aside - Windows allows that
+    # for a loaded DLL/exe - and the new one copied in. Running servers switch at their next restart.
+    # Stop this box's supervisor (Node.js) and its servers first, so the new files and the new
+    # supervisor take over - it is started again at the end. Older supervisors without /shutdown:
+    # their game servers are closed directly (the in-use rename below covers anything left).
+    $instFile = Join-Path $Sup 'ds-instances.json'
+    if (Test-Path $instFile) {
+        try {
+            $ic = (Get-Content -Raw $instFile) -replace '^\uFEFF', '' | ConvertFrom-Json
+            $port = if ($ic.adminPort) { $ic.adminPort } else { 9988 }
+            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/shutdown" -Headers @{ 'x-admin-token' = "$($ic.adminToken)" } -TimeoutSec 10 | Out-Null
+            $script:WasRunning = $true
+            Info 'Stopping the running servers and supervisor for the update...'
+            for ($i = 0; $i -lt 30; $i++) {
+                Start-Sleep 1
+                try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/instances" -Headers @{ 'x-admin-token' = "$($ic.adminToken)" } -TimeoutSec 2 | Out-Null } catch { break }
+            }
+        } catch { }
+        foreach ($gp in @(Get-Process RumbleverseClient-Win64-Shipping -ErrorAction SilentlyContinue)) {
+            try { if ($gp.Path -and $gp.Path.StartsWith($Server, [StringComparison]::OrdinalIgnoreCase)) { $script:WasRunning = $true; $gp.Kill(); $gp.WaitForExit(5000) | Out-Null } } catch { }
+        }
+    }
+    $rvmWasOpen = $false
+    foreach ($proc in @(Get-Process RVModes -ErrorAction SilentlyContinue)) {
+        if (-not $proc.Path -or -not $proc.Path.StartsWith($Server, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $rvmWasOpen = $true
+        try { $proc.Kill(); $proc.WaitForExit(5000) | Out-Null } catch { }
+    }
+    Get-ChildItem -LiteralPath $Server -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.old-setup-*' } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }   # left by earlier runs
+    $stamp = Get-Date -Format yyyyMMddHHmmss
+    foreach ($f in $m.files) {
+        $dst = Join-Path $Server ($f.path -replace '/', '\')
+        $srcFile = Join-Path $stage ($f.path -replace '/', '\')
+        New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+        # Hard-linked to your own game install: drop this link first - writing through it would
+        # change your game's file too.
+        if ((Test-Path -LiteralPath $dst) -and @('HardLink', 'SymbolicLink') -contains (Get-Item -LiteralPath $dst -Force).LinkType) {
+            try { Remove-Item -LiteralPath $dst -Force -ErrorAction Stop }
+            catch { Rename-Item -LiteralPath $dst -NewName ((Split-Path $dst -Leaf) + ".old-setup-$stamp") }
+        }
+        try { Copy-Item -LiteralPath $srcFile -Destination $dst -Force -ErrorAction Stop }
+        catch {
+            try {
+                Rename-Item -LiteralPath $dst -NewName ((Split-Path $dst -Leaf) + ".old-setup-$stamp") -ErrorAction Stop
+                Copy-Item -LiteralPath $srcFile -Destination $dst -Force -ErrorAction Stop
+                Info "$($f.path) was in use - replaced (the running copy switches at its next restart)"
+            } catch { Fail "Could not replace $($f.path) (in use?) - close rV Modes, run Stop-AllModes.bat and run setup again. ($($_.Exception.Message))" }
+        }
+    }
+    if ($rvmWasOpen) { $script:ReopenRVModes = $true }
+    Set-Content -NoNewline -Encoding ASCII (Join-Path $Server 'rv-server.version') $m.version
+    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+    if (-not $KitDir) { Remove-Item -Force $zip -ErrorAction SilentlyContinue }   # never delete the given kit
+    Info "Installed server kit $($m.version) ($($m.files.Count) files, all checked)"
+}
+$script:KitVersion = $m.version
+}
+
+# ---- quick update of an installed server: the kit only, then start it again ---------------------
+if ($QuickUpdate) {
+    $script:WasRunning = $false
+    Install-Kit
+    $rvm = Join-Path $Server 'RVModes.exe'
+    if ($script:ReopenRVModes -and (Test-Path $rvm)) { try { Start-Process -FilePath $rvm -WorkingDirectory $Server; Info 'rV Modes reopened (new version).' } catch { } }
+    $gameRunning = @(Get-Process RumbleverseClient-Win64-Shipping -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($Server, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    if ($script:WasRunning -and -not $NoStart -and -not $gameRunning) {
+        Step 'Starting'
+        Start-Process cmd.exe -ArgumentList '/c', "`"$(Join-Path $Win64 'Start-AllModes.bat')`"" -WorkingDirectory $Win64
+        Info 'Your servers are starting again with the new kit.'
+    } elseif (-not $gameRunning) { Info "Start your server from rV Modes (or Start-AllModes.bat in $Win64) when you want it." }
+    Step 'Done'
+    Write-Host "   Your server is on server kit $script:KitVersion." -ForegroundColor Green
+    Write-Host "   Folder: $Server"
+    Stop-Transcript | Out-Null
+    Read-Host 'Press Enter to close'
+    exit 0
+}
 
 # ---- 2. game files ----------------------------------------------------------------------
 Step 'Game files'
@@ -356,18 +665,23 @@ if (-not $PublicIp) {
 }
 if ($PublicIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { Fail "Not an IPv4 address: $PublicIp" }
 $regions = [ordered]@{ 'us-east-1' = 'USA East'; 'us-west-1' = 'USA West'; 'eu-central-1' = 'Europe'; 'sa-east-1' = 'South America';
-    'ap-northeast-1' = 'Asia (Tokyo)'; 'ap-south-1' = 'India'; 'ap-southeast-1' = 'Asia (Singapore)'; 'ap-southeast-2' = 'Oceania' }
+    'ap-northeast-1' = 'East Asia'; 'ap-south-1' = 'South Asia'; 'ap-southeast-1' = 'Southeast Asia'; 'ap-southeast-2' = 'Oceania';
+    'me-central-1' = 'Middle East'; 'us-central' = 'USA Central' }
+# No GameLift endpoint in these regions: measured at these hosts instead (Middle East = its EC2 endpoint,
+# USA Central = Dallas, where AWS has no region).
+$otherPingHosts = @{ 'me-central-1' = 'ec2.me-central-1.amazonaws.com'; 'us-central' = 'tx-us-ping.vultr.com' }
 if (-not $Region -and $IsPrivate) { $Region = 'us-east-1' }   # never matchmade: region unused
 $RegionPings = @{}   # measured below - sent at sign-up so the admins' region check uses real pings
 if (-not $Region) {
-    # The same pings the game uses: TCP connect to the AWS GameLift endpoint of each region.
+    # The same pings the game uses: TCP connect to the AWS GameLift endpoint of each region (EC2 where there is none).
     Info 'Measuring the ping to each region...'
     $best = $null; $bestMs = 99999
     foreach ($k in $regions.Keys) {
         $ms = $null
         try {
             $c = New-Object Net.Sockets.TcpClient; $sw = [Diagnostics.Stopwatch]::StartNew()
-            $t = $c.ConnectAsync("gamelift.$k.amazonaws.com", 443)
+            $h = if ($otherPingHosts.ContainsKey($k)) { $otherPingHosts[$k] } else { "gamelift.$k.amazonaws.com" }
+            $t = $c.ConnectAsync($h, 443)
             if ($t.Wait(2500)) { $ms = $sw.ElapsedMilliseconds }
             $c.Dispose()
         } catch { }
@@ -392,8 +706,15 @@ try {
 if (-not $NodeId -and $state.nodeId) {
     # Still known to the backend? A removed one (launcher Remove, an admin) needs a new code / sign-up.
     $known = $true
-    try { PostJson '/nodes/status' @{ nodeId = $state.nodeId; key = $state.nodeKey } | Out-Null }
+    $st = $null
+    try { $st = PostJson '/nodes/status' @{ nodeId = $state.nodeId; key = $state.nodeKey } }
     catch { if ("$_" -match 'Unknown node|bad key') { $known = $false } }
+    # Turned down in review: the server kit is not served to it, so say so here (it used to stop at
+    # "Could not get the server kit: (403) Forbidden" with no reason).
+    if ($known -and "$($st.node.status)" -eq 'denied') {
+        $why = if ("$($st.node.reason)") { " Reason: $($st.node.reason)." } else { '' }
+        Fail "This server ($($state.nodeId)) was not approved in our review.$why Ask us on Discord if you think that is a mistake."
+    }
     if ($known) { $NodeId = $state.nodeId; $NodeKey = $state.nodeKey; Info "Using this box's existing registration $NodeId" }
     else { Info "This box's old registration $($state.nodeId) was removed - registering it again."; Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue }
 }
@@ -426,96 +747,7 @@ if (-not $NodeId) {
 }
 
 # ---- 4. server kit -----------------------------------------------------------------------
-# -KitDir <folder with manifest.json + the kit zip>: install the kit from there instead of
-# downloading it (testing before kits are served, or an offline box). Hashes are still checked.
-if ($KitDir) {
-    Step "Server kit (from $KitDir)"
-    $mf = Join-Path $KitDir 'manifest.json'
-    if (-not (Test-Path $mf)) { Fail "No manifest.json in $KitDir" }
-    $m = Get-Content $mf -Raw | ConvertFrom-Json
-} else {
-    Step 'Server kit (through our backend)'
-    try { $m = (PostJson '/nodes/update/manifest' @{ nodeId = $NodeId; key = $NodeKey }).manifest }
-    catch { Fail "Could not get the server kit: $_  (not served by this backend yet? use -KitDir <folder with manifest.json + zip>)" }
-}
-$have = ''
-if (Test-Path (Join-Path $Server 'rv-server.version')) { $have = (Get-Content (Join-Path $Server 'rv-server.version') -Raw).Trim() }
-if ($have -eq $m.version) { Info "Already on server kit $have" } else {
-    Info "Server kit $($m.version) ($([math]::Round($m.size / 1MB)) MB)"
-    if ($KitDir) {
-        $zip = Join-Path $KitDir $m.package
-        if (-not (Test-Path $zip)) { Fail "Kit zip $($m.package) is not in $KitDir" }
-    } else {
-        $zip = Join-Path $InstallDir $m.package
-        $json = @{ nodeId = $NodeId; key = $NodeKey; version = $m.version } | ConvertTo-Json -Compress
-        Invoke-WebRequest -Method Post -Uri ($Backend.TrimEnd('/') + '/nodes/update/package') -ContentType 'application/json' -Body $json -OutFile $zip -UseBasicParsing -TimeoutSec 3600
-    }
-    if ((Sha256 $zip) -ne $m.sha256) { if (-not $KitDir) { Remove-Item $zip -Force }; Fail 'The kit does not match its SHA-256 - not installed. Try again.' }
-    $stage = Join-Path $InstallDir '_kit'
-    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force $stage | Out-Null
-    & $Tar -xf $zip -C $stage
-    if ($LASTEXITCODE -ne 0) { Fail 'Could not unpack the server kit' }
-    foreach ($f in $m.files) {
-        $p = Join-Path $stage ($f.path -replace '/', '\')
-        if (-not (Test-Path $p) -or (Sha256 $p) -ne $f.sha256) { Fail "Kit file failed its SHA-256 check: $($f.path)" }
-    }
-    # Re-run on a working box: rV Modes may be open and the servers running (Server.dll loaded).
-    # Close rV Modes (reopened below); a file still in use is renamed aside - Windows allows that
-    # for a loaded DLL/exe - and the new one copied in. Running servers switch at their next restart.
-    # Stop this box's supervisor (Node.js) and its servers first, so the new files and the new
-    # supervisor take over - it is started again at the end. Older supervisors without /shutdown:
-    # their game servers are closed directly (the in-use rename below covers anything left).
-    $instFile = Join-Path $Sup 'ds-instances.json'
-    if (Test-Path $instFile) {
-        try {
-            $ic = (Get-Content -Raw $instFile) -replace '^\uFEFF', '' | ConvertFrom-Json
-            $port = if ($ic.adminPort) { $ic.adminPort } else { 9988 }
-            Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/shutdown" -Headers @{ 'x-admin-token' = "$($ic.adminToken)" } -TimeoutSec 10 | Out-Null
-            Info 'Stopping the running servers and supervisor for the update...'
-            for ($i = 0; $i -lt 30; $i++) {
-                Start-Sleep 1
-                try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/instances" -Headers @{ 'x-admin-token' = "$($ic.adminToken)" } -TimeoutSec 2 | Out-Null } catch { break }
-            }
-        } catch { }
-        foreach ($gp in @(Get-Process RumbleverseClient-Win64-Shipping -ErrorAction SilentlyContinue)) {
-            try { if ($gp.Path -and $gp.Path.StartsWith($Server, [StringComparison]::OrdinalIgnoreCase)) { $gp.Kill(); $gp.WaitForExit(5000) | Out-Null } } catch { }
-        }
-    }
-    $rvmWasOpen = $false
-    foreach ($proc in @(Get-Process RVModes -ErrorAction SilentlyContinue)) {
-        if (-not $proc.Path -or -not $proc.Path.StartsWith($Server, [StringComparison]::OrdinalIgnoreCase)) { continue }
-        $rvmWasOpen = $true
-        try { $proc.Kill(); $proc.WaitForExit(5000) | Out-Null } catch { }
-    }
-    Get-ChildItem -LiteralPath $Server -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.old-setup-*' } |
-        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }   # left by earlier runs
-    $stamp = Get-Date -Format yyyyMMddHHmmss
-    foreach ($f in $m.files) {
-        $dst = Join-Path $Server ($f.path -replace '/', '\')
-        $srcFile = Join-Path $stage ($f.path -replace '/', '\')
-        New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
-        # Hard-linked to your own game install: drop this link first - writing through it would
-        # change your game's file too.
-        if ((Test-Path -LiteralPath $dst) -and @('HardLink', 'SymbolicLink') -contains (Get-Item -LiteralPath $dst -Force).LinkType) {
-            try { Remove-Item -LiteralPath $dst -Force -ErrorAction Stop }
-            catch { Rename-Item -LiteralPath $dst -NewName ((Split-Path $dst -Leaf) + ".old-setup-$stamp") }
-        }
-        try { Copy-Item -LiteralPath $srcFile -Destination $dst -Force -ErrorAction Stop }
-        catch {
-            try {
-                Rename-Item -LiteralPath $dst -NewName ((Split-Path $dst -Leaf) + ".old-setup-$stamp") -ErrorAction Stop
-                Copy-Item -LiteralPath $srcFile -Destination $dst -Force -ErrorAction Stop
-                Info "$($f.path) was in use - replaced (the running copy switches at its next restart)"
-            } catch { Fail "Could not replace $($f.path) (in use?) - close rV Modes, run Stop-AllModes.bat and run setup again. ($($_.Exception.Message))" }
-        }
-    }
-    if ($rvmWasOpen) { $script:ReopenRVModes = $true }
-    Set-Content -NoNewline -Encoding ASCII (Join-Path $Server 'rv-server.version') $m.version
-    Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
-    if (-not $KitDir) { Remove-Item -Force $zip -ErrorAction SilentlyContinue }   # never delete the given kit
-    Info "Installed server kit $($m.version) ($($m.files.Count) files, all checked)"
-}
+Install-Kit
 
 # ---- 5. Windows prerequisites ------------------------------------------------------------
 Step 'Windows runtime (Visual C++)'
@@ -534,6 +766,11 @@ Step 'Configs'
 $extra = @()
 if ($IsPrivate) { $extra += '--private' }
 if ($HostId) { $extra += '--host-id'; $extra += $HostId }
+# Servers and ports: only what was given, so a re-run keeps the box's own layout.
+foreach ($o in @(@('--count', $Count), @('--port-base', $PortBase), @('--ports', $Ports), @('--spare-offset', $SpareOffset),
+                 @('--spare-ports', $SparePorts), @('--custom', $Custom))) {
+    if ($o[1] -ne '') { $extra += $o[0]; $extra += $o[1] }
+}
 & node (Join-Path $Sup 'setup-box.mjs') --backend $Backend --node-id $NodeId --node-key $NodeKey --region $Region --public-ip $PublicIp --modes $Modes @extra
 if ($LASTEXITCODE -ne 0) { Fail 'Writing the configs failed (see above)' }
 

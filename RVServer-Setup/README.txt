@@ -24,6 +24,9 @@ WHAT YOU NEED
     provider's firewall. Setup opens them in Windows Firewall for you; a provider panel or a
     router needs them opened / forwarded by hand.
   - The newest rVclient launcher
+  - Node.js - setup installs it for you, and keeps it current: it fetches the newest Node LTS
+    rather than a fixed version, and updates one that is already there if it is behind a
+    security fix or on a line that no longer gets them.
 
 OPTIONAL: CHECK YOUR MACHINE FIRST (2 minutes, changes nothing)
   Right-click Host-Check.ps1 > Run with PowerShell. It rates CPU, RAM, disk and network.
@@ -64,6 +67,22 @@ MANAGING YOUR SERVER
   Bots on teams and more.
   Updates come by themselves - you never download server files again by hand. After an update,
   restart rV Modes' servers (or reboot) once so the warm spares start.
+  Node.js is the one thing that does not update itself. Re-running Setup-RVServer.bat on an
+  existing server picks up a Node security fix; it also refreshes the server files and restarts
+  your servers, so do it when nobody is playing. Your settings, modes and game files are kept.
+  Already have a server (also an older install)? Run Setup-RVServer.bat again: it finds your
+  server, shows the server kit it runs and the newest one, and offers to update just that - no
+  questions about game files, region or sign-up. If it is up to date, it says so and changes nothing.
+  Server window says "backend unreachable" (an older install)? Run Setup-RVServer.bat again: it
+  moves your server to our backend's current address, keeps a copy of the old settings files, then
+  updates the server kit as above.
+
+PROTECTION AGAINST FLOOD ATTACKS
+  Your server is protected against flood attacks (junk traffic meant to knock players out of
+  their matches) from server kit 2026.11.23.3: players in a match keep playing, new players can
+  still join during an attack (rVclient 1.7.82 or newer), and the server does not drop everyone
+  at once. It comes with the automatic updates - nothing to set up. Players may notice a short
+  stutter for a few seconds when an attack starts.
 
 REMOVING IT
   Private server: Server Status > My private servers > Remove (on the PC that runs it).

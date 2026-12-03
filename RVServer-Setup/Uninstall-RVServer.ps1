@@ -204,7 +204,7 @@ else {
 # ---- 3. registration ----------------------------------------------------------------------
 if (-not $NoUnregister -and $state -and $state.nodeId -and $state.nodeKey) {
     Step 'Registration'
-    $be = if ($state.backend) { $state.backend } else { 'http://185.150.190.30:9977' }
+    $be = if ($state.backend) { $state.backend } else { 'https://game.rvclient.com' }
     try {
         $r = Invoke-RestMethod -Method Post -Uri ($be.TrimEnd('/') + '/nodes/leave') -ContentType 'application/json' `
             -Body (@{ nodeId = $state.nodeId; key = $state.nodeKey } | ConvertTo-Json -Compress) -TimeoutSec 20
