@@ -293,7 +293,11 @@ export async function runSetup(input, log) {
     const say = msg => { const line = `${new Date().toISOString()} ${msg}`; log(msg); try { appendFileSync(SETUP_LOG, line + '\n'); } catch { /* ignore */ } };
     const opts = { ...input };
     opts.backend = opts.backend || readState().backend || DEFAULT_BACKEND;
-    if (!['private', 'community'].includes(opts.edition)) throw new Error('Edition must be "private" or "community".');
+    if (!['private', 'community', 'official'].includes(opts.edition)) throw new Error('Edition must be "private", "community" or "official".');
+    // official (rVclient team boxes): always the box's existing registration (node id + key from the panel or the old box),
+    // never a new sign-up - the backend knows the node as official and offers it the team's server kits.
+    if (opts.edition === 'official' && !(opts.nodeId && opts.nodeKey) && !readState().nodeId)
+        throw new Error('An official server needs its existing node id and key (RV_NODE_ID / RV_NODE_KEY).');
     say(`== Rumbleverse server setup (${opts.edition})`);
 
     say('== Game files');
@@ -323,7 +327,8 @@ export async function runSetup(input, log) {
     say(`Region: ${opts.region} (${REGIONS[opts.region]})`);
     if (!opts.modes?.length) opts.modes = opts.edition === 'private' ? ['playground'] : ['solo', 'playground'];
     for (const m of opts.modes) if (!MODES.some(x => x.key === m)) throw new Error(`Unknown mode "${m}" (solo, playground, duos, trios, squads)`);
-    if (!opts.name) opts.name = opts.edition === 'private' ? 'Linux private server' : `${REGIONS[opts.region]} Community`;
+    if (!opts.name) opts.name = opts.edition === 'private' ? 'Linux private server' : opts.edition === 'official' ? (readState().name || REGIONS[opts.region] || 'rVclient')
+        : `${REGIONS[opts.region]} Community`;
     say(`Name: ${opts.name}   Modes: ${opts.modes.join(', ')}`);
     const { nodeId, nodeKey } = await register(opts, say);
 
@@ -348,6 +353,7 @@ export async function runSetup(input, log) {
         publicIps: opts.publicIps, setupDoneAt: new Date().toISOString() });
     say(opts.edition === 'private'
         ? '== Done. Your private server starts now: launcher > Server Status > My private servers > Join.'
+        : opts.edition === 'official' ? `== Done. Official server ${nodeId} uses its existing registration and starts now.`
         : `== Done. Your server ${nodeId} is registered and WAITING FOR APPROVAL. It joins matchmaking by itself once approved.`);
     return { nodeId };
 }
@@ -363,6 +369,6 @@ export function optionsFromEnv(env = process.env) {
         publicIp: env.RV_PUBLIC_IP || '', publicIps: env.RV_PUBLIC_IPS || '',
         region: env.RV_REGION || '', nodeId: env.RV_NODE_ID || '', nodeKey: env.RV_NODE_KEY || '',
         backend: env.RV_BACKEND || '', zip: env.RV_GAME_ZIP || '/game.zip' };
-    const haveCredential = (o.nodeId && o.nodeKey) || readState().nodeId || (edition === 'private' ? o.setupCode : o.contact);
+    const haveCredential = (o.nodeId && o.nodeKey) || readState().nodeId || (edition === 'private' ? o.setupCode : edition === 'official' ? '' : o.contact);
     return haveCredential ? o : null;
 }

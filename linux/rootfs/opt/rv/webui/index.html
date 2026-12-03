@@ -1034,7 +1034,7 @@ function nodeFrom(s, ni) {
   const n = s.node, edition = n.edition || '';
   const status = edition === 'private' ? 'private' : (ni?.node?.status || 'approved');
   const up = s.supervisor?.state === 'running';
-  return { id: n.nodeId || 'this-box', name: n.name || 'This server', status, owner: edition === 'private' ? 'private' : 'community', official: false,
+  return { id: n.nodeId || 'this-box', name: n.name || 'This server', status, owner: edition === 'private' ? 'private' : edition === 'official' ? 'official' : 'community', official: edition === 'official',
     region: n.regionName ? `${n.regionName}` : (n.region || ''), publicIp: n.publicIp || '', lastSeen: up ? Date.now() : 0,
     agentVersion: s.supervisor ? `supervisor ${s.supervisor.state}${s.supervisor.upSec ? ' · up ' + fmtUp(s.supervisor.upSec) : ''}` : '',
     contact: '', serverVersion: n.kitVersion || ni?.localVersion || '', update: ni?.update || null, network: null, regionCheck: null,

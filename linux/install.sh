@@ -43,6 +43,12 @@ ask() {   # ask "question" "default" ["preset answer"] -> REPLY
     if [ -n "$def" ]; then read -r -p "  $q [$def]: " REPLY </dev/tty; else read -r -p "  $q: " REPLY </dev/tty; fi
     REPLY="${REPLY:-$def}"
 }
+ask_secret() {   # ask_secret "question" ["preset"] -> REPLY, never echoed or printed
+    local q="$1" preset="${2:-}"
+    if [ -n "$preset" ]; then REPLY="$preset"; info "$q: (given)"; return; fi
+    if [ "$UNATTENDED" = 1 ]; then REPLY=""; return; fi
+    read -r -s -p "  $q: " REPLY </dev/tty; echo
+}
 yesno() { ask "$1 (y/n)" "$2" "${3:-}"; [[ "$REPLY" =~ ^[Yy] ]]; }
 onoff() { case "${1:-}" in on|yes|y|1|true) echo y ;; off|no|n|0|false) echo n ;; esac; }   # RV_KSM/RV_WEBUI -> y/n
 
@@ -199,9 +205,20 @@ else
     info "  1) Community server: public. Players everywhere join it through matchmaking."
     info "     Needs a VPS or dedicated server, and the rVclient admins approve it first."
     info "  2) Private server: only you and the friends you share it with."
-    case "${RV_EDITION:-}" in community) PRE=1 ;; private) PRE=2 ;; *) PRE="" ;; esac
-    ask "Choose 1 or 2" "1" "$PRE"
-    if [ "$REPLY" = 2 ]; then
+    info "  3) Official rVclient server (team only): moves an existing official box here with its node id + key."
+    case "${RV_EDITION:-}" in community) PRE=1 ;; private) PRE=2 ;; official) PRE=3 ;; *) PRE="" ;; esac
+    ask "Choose 1, 2 or 3" "1" "$PRE"
+    if [ "$REPLY" = 3 ]; then
+        EDITION=official
+        echo
+        info "Use the box's existing registration: the panel's Servers page (node id + key), or the old box's config."
+        while :; do ask "Node id (node-...)" "" "${RV_NODE_ID:-}"; [ -n "$REPLY" ] && break; [ "$UNATTENDED" = 1 ] && die "An official server needs RV_NODE_ID."; done
+        ENV_ARGS+=(RV_NODE_ID="$REPLY")
+        while :; do ask_secret "Node key" "${RV_NODE_KEY:-}"; [ -n "$REPLY" ] && break; [ "$UNATTENDED" = 1 ] && die "An official server needs RV_NODE_KEY."; done
+        ENV_ARGS+=(RV_NODE_KEY="$REPLY")
+        ask "Region (us-east-1, eu-west-2, ...)" "" "${RV_REGION:-}"
+        [ -n "$REPLY" ] && ENV_ARGS+=(RV_REGION="$REPLY")
+    elif [ "$REPLY" = 2 ]; then
         EDITION=private
         echo
         info "Get a setup code in your rVclient launcher:"
