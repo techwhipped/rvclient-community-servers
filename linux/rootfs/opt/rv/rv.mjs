@@ -237,6 +237,16 @@ async function run() {
             await manager.restart();
             if (activeKind() === 'pairs') await ensurePairs();
         },
+        // Ports & servers from the admin page, now: rewrite ds-instances.json the way every start does, then
+        // restart the supervisor (and the pairs) so each server comes back on its port. Ends matches in progress.
+        async applyPorts() {
+            const ports = applyPortOverrideFromEnv(msg => log(`[ports] ${msg}`));
+            if (ports) log(`[ports] ${ports.servers.map(x => `${x.id} ${x.port}${x.sparePort !== undefined ? ` (spare ${x.sparePort})` : ''}`).join(', ')}`);
+            await stopPairs();
+            await manager.restart();
+            if (activeKind() === 'pairs') await ensurePairs();
+            return ports?.servers || [];
+        },
         async restartAll() {
             const done = [];
             for (const m of (readState().pairedModes || [])) if (restartActive(m)) done.push(m);

@@ -1579,6 +1579,7 @@ function serversView() {
   const n = cache.nodes[0];
   boxOpenDefault = true;
   const acts = `${can('servers.update') && behind(n) ? `<button class="btn primary" id="updatebox">${ic('play')} Put on ${esc(cache.serverRelease)}</button>` : ''}
+    ${can('servers.settings') ? `<button class="btn" id="portsbtn">${ic('gear')} Ports &amp; servers</button>` : ''}
     ${can('servers.restart') ? (st.supervisor?.state === 'stopped' ? `<button class="btn primary" data-sup="start">${ic('play')} Start all servers</button>`
       : `<button class="btn" id="restartallboxes">${ic('restart')} Restart all</button><button class="btn danger" data-sup="stop">${ic('power')} Stop all</button>`) : ''}`;
   return `${pageHead('Servers', 'This server box, its game servers and controls.', acts)}
@@ -1594,6 +1595,8 @@ function bind(root) {
   root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); act(b.dataset); });
   root.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode, b.dataset.on === '1'));
   root.querySelectorAll('[data-pair]').forEach(b => b.onclick = () => setPair(b.dataset.pair, b.dataset.on === '1'));
+  const pb = root.querySelector('#portsbtn');
+  if (pb) pb.onclick = () => portsDialog();
   const zw = root.querySelector('#zwmethod');
   if (zw) zw.onchange = () => setZeroWaitMethod(zw.value);
   root.querySelectorAll('[data-srvset]').forEach(b => b.onclick = () => settingsDialog(b.dataset.inst));
@@ -1656,6 +1659,43 @@ async function setZeroWaitMethod(method) {
   if (await dialog({ title: 'Change the Zero Wait method?', message: `Use ${label}? The box restarts its servers to apply it once every server is empty (at most 30 minutes).`, confirm: 'Change it', icon: 'clock' }))
     done(post('/api/zerowait', { method }), `Zero Wait method: ${label} - applies when every server is empty`);
   else refresh(true);
+}
+// Ports & servers (12-03): Windows RV Modes' Ports and Servers windows on the box panel - how many servers each mode
+// runs and each one's UDP port (and warm spare port). Checked by the same rules the box applies at every start.
+async function portsDialog() {
+  let r; try { r = await get('/api/ports'); } catch (e) { return toast(e.message, true); }
+  const byMode = k => r.servers.filter(x => x.key === k).sort((a, b) => a.id.localeCompare(b.id));
+  const modes = r.modes.filter(m => byMode(m.key).length);
+  const portIn = (attr, id, v) => `<input type="number" min="1024" max="65535" ${attr}="${esc(id)}" value="${esc(v ?? '')}" data-was="${esc(v ?? '')}" style="width:96px" aria-label="${esc(id)}">`;
+  const rows = modes.map(m => { const list = byMode(m.key); return `<tr>
+      <td><b>${esc(MODE_NAMES[m.key] || m.label)}</b></td>
+      <td><input type="number" min="1" max="${r.maxPerMode}" data-count="${m.key}" value="${list.length}" data-was="${list.length}" style="width:64px" aria-label="${esc(m.label)} servers"></td>
+      <td>${list.map(x => `<div style="display:flex;gap:8px;align-items:center;margin:3px 0"><span class="mono small" style="width:88px">${esc(x.id)}</span>${portIn('data-port', x.id, x.port)}
+        ${m.spare ? `<span class="small dim">spare</span>${portIn('data-spare', x.id, x.sparePort)}` : ''}</div>`).join('')}</td></tr>`; }).join('');
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="pst">
+    <div class="m-head"><div class="m-ic">${ic('gear')}</div><div class="grow"><h3 id="pst">Ports &amp; servers - ${esc(cache.nodes[0].name)}</h3>
+      <p>How many servers each mode runs (each on its own UDP port) and their ports. New servers get the next free port. Open the ports in your provider's firewall too.</p></div></div>
+    <div class="notes" style="max-height:56vh"><table class="tbl"><thead><tr><th>Mode</th><th>Servers</th><th>Server ports${modes.some(m => m.spare) ? ' (and warm spare ports)' : ''}</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="modal-acts"><button class="btn ghost" data-x>Cancel</button><button class="btn" data-save="later">Save</button><button class="btn primary" data-save="now">Save and apply now</button></div></div>`;
+  const close = () => { back.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  back.querySelector('[data-x]').onclick = close;
+  back.querySelectorAll('[data-save]').forEach(btn => btn.onclick = async () => {
+    const counts = {}, ports = {}, sparePorts = {};
+    back.querySelectorAll('[data-count]').forEach(i => { if (i.value !== i.dataset.was) counts[i.dataset.count] = Number(i.value); });
+    back.querySelectorAll('[data-port]').forEach(i => { if (i.value !== i.dataset.was) ports[i.dataset.port] = Number(i.value); });
+    back.querySelectorAll('[data-spare]').forEach(i => { if (i.value !== i.dataset.was) sparePorts[i.dataset.spare] = Number(i.value); });
+    const applyNow = btn.dataset.save === 'now';
+    if (!Object.keys(counts).length && !Object.keys(ports).length && !Object.keys(sparePorts).length) { close(); return toast('Nothing changed'); }
+    if (applyNow && !await dialog({ title: 'Apply now?', message: 'Every game server restarts on its new port now - matches in progress end.', confirm: 'Apply now', danger: true, icon: 'restart' })) return;
+    try { const res = await post('/api/ports', { counts, ports, sparePorts, applyNow }); close(); toast(res.message); setTimeout(() => refresh(true), 1500); }
+    catch (e) { toast(e.message, true); }
+  });
+  document.addEventListener('keydown', key);
+  document.body.appendChild(back);
 }
 // A server's settings, in the panel's settings dialog.
 async function settingsDialog(instance) {

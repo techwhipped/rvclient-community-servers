@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import net from 'node:net';
 import os from 'node:os';
 import { DATA, INSTANCES, SUP_DIR, WIN64, LOGS, SETUP_LOG, STATE_DIR, MODES, SPARE_MODE_KEYS, readJson, writeJson, readState, updateState, isConfigured, kitVersion,
-    readIni, setIniValues, gameProcesses, modePort, sparePort, sparePorts, spareOffset, serverIds, serverCount, serverTarget, serverPorts } from './lib.mjs';
+    readIni, setIniValues, gameProcesses, modePort, sparePort, sparePorts, spareOffset, serverIds, serverCount, serverTarget, serverPorts,
+    parsePortOverride, resolvePorts, portEnv } from './lib.mjs';
 
 export const CONTROL_SOCK = join(STATE_DIR, 'control.sock');
 
@@ -432,3 +433,29 @@ export function tail(file, maxLines = 200) {
 }
 
 export { isConfigured };
+
+// ---- servers per mode and ports (admin page "Ports & servers", like Windows RV Modes' Ports and Servers windows) ----
+const MAX_PER_MODE = 8;
+const toList = obj => Object.entries(obj || {}).filter(([, v]) => v !== '' && v != null).map(([k, v]) => `${k}=${v}`).join(',');
+export function portsInfo() {
+    const instances = readJson(INSTANCES, null);
+    return { servers: serverPorts(instances), choice: readState().portChoice || null, maxPerMode: MAX_PER_MODE,
+        modes: MODES.map(m => ({ key: m.key, label: m.label, on: !!m && serverIds(m.key).length > 0, spare: SPARE_MODE_KEYS.includes(m.key) })) };
+}
+// b: { counts: { solo: 2 }, ports: { 'solo-01': 7777 }, sparePorts: { 'solo-01': 7877 } } - checked by the same rules
+// the container applies at every start (ports in use twice, a spare on another server's port...) before it is saved.
+export function savePorts(b = {}) {
+    const counts = {}, ports = {}, spares = {};
+    for (const [k, v] of Object.entries(b.counts || {})) {
+        if (!MODES.some(m => m.key === k)) throw new Error(`Unknown mode ${k}`);
+        const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > MAX_PER_MODE) throw new Error(`${k}: 1 to ${MAX_PER_MODE} servers`);
+        counts[k] = n;
+    }
+    const portOf = (id, v, what) => { const n = Number(v); if (!/^[a-z]+-\d{2}$/.test(id) || !Number.isInteger(n) || n < 1024 || n > 65535) throw new Error(`${id}: ${what} 1024-65535`); return n; };
+    for (const [id, v] of Object.entries(b.ports || {})) if (v !== '' && v != null) ports[id] = portOf(id, v, 'port');
+    for (const [id, v] of Object.entries(b.sparePorts || {})) if (v !== '' && v != null) spares[id] = portOf(id, v, 'warm spare port');
+    const choice = { counts: toList(counts), ports: toList(ports), sparePorts: toList(spares) };
+    const resolved = resolvePorts(parsePortOverride(portEnv(choice)), readJson(INSTANCES, null));   // throws on a conflict
+    updateState({ portChoice: choice });
+    return { choice, servers: resolved?.servers || [] };
+}

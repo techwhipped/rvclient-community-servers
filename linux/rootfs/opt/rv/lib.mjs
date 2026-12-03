@@ -237,13 +237,24 @@ export function applyPortOverride(instances, env = process.env) {
     const { next, changes } = rewritePorts(instances, resolved, choice);
     return { next, changes, servers: resolved.servers, ports: resolved.ports, spares: resolved.spares };
 }
+// Servers per mode and ports chosen on the admin page (12-03, like Windows RV Modes' Ports / Servers windows):
+// kept in the state in the same format as the environment variables, and they win over them - the page is
+// where an operator changes them after the install. { counts: 'solo=2', ports: 'solo-01=7777', sparePorts: '...' }
+const PANEL_PORT_KEYS = { counts: 'RV_COUNTS', ports: 'RV_PORTS', sparePorts: 'RV_SPARE_PORTS', spareOffset: 'RV_SPARE_OFFSET' };
+export function panelPortEnv(choice = readState().portChoice) {
+    const out = {};
+    for (const [k, env] of Object.entries(PANEL_PORT_KEYS)) if (choice && String(choice[k] ?? '').trim()) out[env] = String(choice[k]).trim();
+    if (choice && Object.keys(out).length) out.RV_PORT_BASE = '';   // the page names every server's port itself
+    return out;
+}
+export const portEnv = (choice) => ({ ...process.env, ...panelPortEnv(choice) });
 // Called after the kit writes ds-instances.json and before the supervisor starts. Returns null when
 // no override is set or the server is not set up yet.
 export function applyPortOverrideFromEnv(log = () => {}) {
     const instances = readJson(INSTANCES, null);
     if (!instances) return null;
     let r;
-    try { r = applyPortOverride(instances, process.env); }
+    try { r = applyPortOverride(instances, portEnv()); }
     catch (e) { throw new Error(`Port override: ${e.message}`); }
     if (!r) return null;
     if (r.changes.length) {

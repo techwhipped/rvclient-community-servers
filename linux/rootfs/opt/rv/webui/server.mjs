@@ -54,6 +54,8 @@ function permFor(method, path) {
     if (path === '/api/audit') return 'audit.view';
     if (/^\/api\/instances\/[^/]+\/(start|stop|restart)$/.test(path) || path === '/api/restart-all' || /^\/api\/supervisor\//.test(path)) return 'servers.restart';
     if (path === '/api/modes' || path === '/api/pairs' || path === '/api/zerowait') return 'servers.mode';
+    if (method === 'GET' && path === '/api/ports') return 'servers.view';
+    if (method === 'POST' && path === '/api/ports') return 'servers.settings';
     if (method === 'POST' && /^\/api\/settings\//.test(path)) return 'servers.settings';
     if (path === '/api/node/update' || path === '/api/node/rollback') return 'servers.update';
     if (/^\/api\/team/.test(path)) return 'team';
@@ -168,6 +170,16 @@ export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080
                 const { mode, on } = await readBody(req);
                 did(`Zero Wait ${on === true ? 'on' : 'off'}`, String(mode));
                 return send(200, { success: true, message: ops.setPair(mode, on === true) });
+            }
+            if (route === 'GET /api/ports') return send(200, ops.portsInfo());
+            if (route === 'POST /api/ports') {
+                // Servers per mode and their ports (12-03). Saved, then applied now (restarts every server) or at the next start.
+                const b = await readBody(req);
+                const r = ops.savePorts({ counts: b.counts, ports: b.ports, sparePorts: b.sparePorts });
+                did('ports and servers', '', `${r.choice.counts || '-'} | ${r.choice.ports || '-'}${r.choice.sparePorts ? ' | spares ' + r.choice.sparePorts : ''}${b.applyNow ? ' (applied now)' : ''}`);
+                if (b.applyNow && actions?.applyPorts) actions.applyPorts().catch(e => log(`[rv] applying ports failed: ${e.message}`));
+                return send(200, { success: true, servers: r.servers, message: b.applyNow ? 'Saved - every server restarts on its new port now.'
+                    : 'Saved - the servers use these ports when the box next starts (or save again with "Apply now").' });
             }
             if (route === 'POST /api/zerowait') {
                 const { method } = await readBody(req);
