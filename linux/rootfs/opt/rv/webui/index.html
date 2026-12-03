@@ -1092,7 +1092,7 @@ function boxCard(n) {
   const dotCls = n.status === 'approved' || n.status === 'private' ? (seen ? 'ok' : 'bad') : n.status === 'pending' ? 'warn' : 'bad';
   const notes = [];
   if (n.owner === 'private') notes.push(`<div class="note">${ic('user')} Owner: ${n.ownerAccountName ? `<b>${esc(n.ownerAccountName)}</b>` : '<span class="dim">unknown account</span>'} · never matchmade or listed; only its server kit is updated from here.</div>`);
-  if (n.owner === 'community' && n.network) notes.push(`<div class="note">${ic('globe')} Network:${!n.network ? '<span class="dim">not checked yet</span>'
+  if (n.owner !== 'private' && n.network) notes.push(`<div class="note">${ic('globe')} Network:${!n.network ? '<span class="dim">not checked yet</span>'
     : n.network.hosting === true ? `<span class="badge ok">Hosting / VPS</span> ${esc(n.network.isp || n.network.org || '')}${n.network.country ? ' (' + esc(n.network.country) + ')' : ''}`
     : n.network.hosting === false ? `<span class="badge bad">Home connection</span> ${esc(n.network.isp || n.network.note || '')} - needs a VPS or dedicated server for matchmaking`
     : `<span class="badge warn">Unknown</span> ${esc(n.network.note || '')}`}${n.machine && (n.machine.os || n.machine.vm)
@@ -1779,7 +1779,7 @@ async function protectDialog(what) {
       <p class="small"><span class="mono">rvmodes x4b-tunnel install ./tunnel.sh</span> - runs it now and at every boot. Your firewall (ufw and the cloud provider's) must let GRE (IP protocol 47) in from X4B's filtering endpoints.</p>
       <p class="small">Tunnel on this box now: ${t.length ? t.map(x => `<b class="mono">${esc(x.ifc)} ${esc(x.address)}</b> (packets in ${x.rxPackets ?? '-'})`).join(', ') : '<span class="off-t">none yet</span>'}</p>
       <h4 style="margin:12px 0 4px">3. Switch the servers to it</h4>
-      <label class="field"><span>Protected IP from X4B (players connect here)</span><input id="pr-ip" class="mono" placeholder="e.g. 103.77.224.12" style="width:240px"></label>
+      <label class="field"><span>Protected IP from X4B (players connect here)</span><input id="pr-ip" class="mono" placeholder="e.g. 203.0.113.10" style="width:240px"></label>
       ${t.length > 1 ? `<label class="field"><span>Tunnel address on this box</span><select id="pr-listen" style="width:240px">${t.map(x => `<option value="${esc(x.address)}">${esc(x.ifc)} ${esc(x.address)}</option>`).join('')}</select></label>` : ''}
       <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:10px"><input type="checkbox" id="pr-lock" checked> Drop game traffic that does not come through the tunnel (recommended)</label>
       <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="pr-now"> Switch now - matches in progress end (otherwise it waits until no server has a player)</label>
