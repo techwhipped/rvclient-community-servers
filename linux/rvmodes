@@ -66,8 +66,13 @@ if [ "${1:-}" = x4b-tunnel ]; then
             # shellcheck disable=SC2086
             iptables -t mangle -D PREROUTING -i "$first" -m mark ! --mark 0x0/0xff000000 $r 2>/dev/null
         done
+        iptables -t mangle -D INPUT -i "$first" -m mark ! --mark 0x0/0xff000000 -j ACCEPT 2>/dev/null
         iptables -t mangle -I PREROUTING 1 -i "$first" -m mark ! --mark 0x0/0xff000000 -j ACCEPT
         iptables -t mangle -I PREROUTING 1 -i "$first" -m mark ! --mark 0x0/0xff000000 -j CONNMARK --save-mark --nfmask 0xff000000 --ctmask 0xff000000
+        # X4B labels the connection a second time on delivery (mangle INPUT -> X4BINP, by interface): a handed-over
+        # packet now looks as if it came in on the first interface, so it must skip that too, or every reply would
+        # leave through the first interface.
+        iptables -t mangle -I INPUT 1 -i "$first" -m mark ! --mark 0x0/0xff000000 -j ACCEPT
         echo "Merged: $n more tunnel interface(s) hand their packets to $first ($addr); replies leave through the tunnel each connection came in on."
     }
     case "${1:-status}" in
