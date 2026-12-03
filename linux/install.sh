@@ -594,6 +594,13 @@ fi
 HOSTIP="${PUBLIC_IP:-$(curl -4fsS --max-time 10 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')}"
 
 echo
+# rvmodes on this machine (12-03): the server's terminal menu and rv commands from the host, also over SSH - the image carries it.
+if $ENGINE run --rm --entrypoint cat "$IMAGE" /opt/rv/host/rvmodes > /usr/local/bin/rvmodes.new 2>/dev/null && [ -s /usr/local/bin/rvmodes.new ]; then
+    mv -f /usr/local/bin/rvmodes.new /usr/local/bin/rvmodes && chmod 755 /usr/local/bin/rvmodes
+    info "Terminal menu on this machine: rvmodes   (any command too: rvmodes status, rvmodes settings solo ...)"
+else
+    rm -f /usr/local/bin/rvmodes.new
+fi
 bold "Done."
 echo
 if [ "$ALREADY" = 0 ]; then
