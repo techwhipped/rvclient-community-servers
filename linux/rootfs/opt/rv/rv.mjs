@@ -40,9 +40,10 @@ function startControlSocket(manager, setupJob, hooks) {
                 const { command, method } = JSON.parse(data || '{}');
                 if (command === 'state') return reply({ success: true, state: manager.state(), setup: { running: setupJob.running, error: setupJob.error } });
                 if (command === 'zero-wait-method') return reply({ success: true, message: setMethod(method) });
-                if (!['start', 'stop', 'restart', 'restart-all'].includes(command)) return reply({ success: false, error: 'unknown command' });
+                if (!['start', 'stop', 'restart', 'restart-all', 'apply-ports'].includes(command)) return reply({ success: false, error: 'unknown command' });
                 if (!isConfigured()) return reply({ success: false, error: 'The server is not set up yet.' });
                 if (command === 'restart-all') return reply({ success: true, restarted: await hooks.restartAll() });
+                if (command === 'apply-ports') return reply({ success: true, servers: await hooks.applyPorts() });   // rv ports ... --now (12-03)
                 await hooks[command]();
                 reply({ success: true, state: manager.state() });
             } catch (e) { reply({ success: false, error: e.message }); }
@@ -359,7 +360,8 @@ try {
         if (r.error) throw new Error(r.error);
         console.log(`\n  Admin panel - first login (works ONCE, until ${r.expires}):\n\n    User name: ${r.user}\n    One-time password: ${r.password}\n\n  You then choose your own user name and password. This is not shown again.\n`);
     }
-    else if (cmd === 'ports') await import('./ports.mjs');   // the installer: servers and ports, nothing written
+    else if (cmd === 'ports' && !process.argv[3]) await import('./ports.mjs');   // the installer: servers and ports, nothing written
+    // rv ports servers / port / spare ... (12-03) go to the command handler below
     else if (cmd === 'help' || cmd === '--help') console.log(HELP);
     else await runCommand(process.argv.slice(2));
 } catch (e) {

@@ -36,6 +36,10 @@ export const HELP = `Rumbleverse server - terminal admin
   rv swap on|off <mode>                Zero Wait on or off for a mode (no waiting between matches)
 
   rv ports                             the servers and UDP ports this box uses
+  rv ports servers <mode> <1-8> | port <server> <port> | spare <server> <port> [--now]
+                                       servers per mode and their ports (--now: apply, every server restarts)
+  rv custom [servers <0-4|auto> | hidden on|off | allow a,b | end <server>]   custom matches on this box
+  rv flex [on|off]                     team modes (Duos / Trios / Squads) share one server
 
   Modes: ${MODES.map(m => m.key).join(', ')}. A mode can run several servers (RV_COUNTS=solo=4):
   solo-01, solo-02, ... each on its own port.`;
@@ -82,13 +86,63 @@ async function printNode() {
     if (r.update?.state) console.log(`Update:         ${r.update.state}${r.update.message ? ` - ${r.update.message}` : ''}`);
 }
 
-const hint = x => x.type === 'int' ? ` (${x.min}-${x.max})` : x.type === 'bool' ? ' (true/false)' : '';
+const hint = x => x.type === 'int' ? ` (${x.min}-${x.max})` : x.type === 'bool' ? ' (true/false)'
+    : x.type === 'choice' ? ` (0-${x.choices.length - 1}: ${x.choices.map((c, i) => `${i} ${c}`).join(', ')})` : '';
+// What a setting is now: its value, or the server default when the file does not set it (like the admin panel shows it).
+const shownValue = x => {
+    const v = x.unset ? x.def : x.value;
+    const txt = v === undefined || v === '' ? 'default' : x.type === 'choice' && x.choices[Number(v)] !== undefined ? `${v} (${x.choices[Number(v)]})` : String(v);
+    return x.unset ? `${txt} (default)` : txt;
+};
 
 function printSettings(mode) {
     const s = ops.getSettings(mode);
     console.log(`${s.label} settings:`);
     if (s.notice) console.log(`  ${s.notice}`);
-    for (const x of s.settings) console.log(`  ${x.name.padEnd(22)} ${(x.unset ? '(default)' : String(x.value)).padEnd(10)} ${x.label !== x.name ? x.label : ''}${hint(x)}`);
+    const line = x => console.log(`  ${x.name.padEnd(26)} ${shownValue(x).padEnd(18)} ${x.label !== x.name ? x.label : ''}${x.kitOk === false ? ` - needs server kit ${x.minKit}+` : ''}`);
+    s.settings.filter(x => x.group !== 'more').forEach(line);
+    const more = s.settings.filter(x => x.group === 'more');
+    if (more.length) { console.log(`  -- More settings (other Server.dll switches) --`); more.forEach(line); }
+    console.log(`  Change one: rv set ${mode} <setting> <value>   (empty servers of the mode restart at once; --restart = all now, --no-restart = next start)`);
+}
+
+// ---- Ports & servers, Custom matches, Team modes (12-03: the admin panel's new windows, on the terminal) ----
+async function portsCommand(args) {
+    const now = args.includes('--now'), a = args.filter(x => x !== '--now');
+    const show = () => { const r = ops.portsInfo(); for (const x of r.servers) console.log(`  ${x.id.padEnd(16)} UDP ${x.port}${x.sparePort !== undefined ? `   warm spare UDP ${x.sparePort}` : ''}`); };
+    if (!a.length) return show();
+    const [what, target, value] = a;
+    const body = what === 'servers' ? { counts: { [target]: Number(value) } } : what === 'port' ? { ports: { [target]: Number(value) } }
+        : what === 'spare' ? { sparePorts: { [target]: Number(value) } } : null;
+    if (!body || !target || value === undefined) throw new Error('usage: rv ports [servers <mode> <1-8> | port <server> <port> | spare <server> <port>] [--now]');
+    const r = ops.savePorts(body);
+    term('ports and servers', '', `${what} ${target}=${value}${now ? ' (applied now)' : ''} - terminal (rv)`);
+    console.log(`Saved: ${r.servers.map(x => `${x.id} ${x.port}${x.sparePort !== undefined ? ` (spare ${x.sparePort})` : ''}`).join(', ')}`);
+    if (!now) return console.log('Applies when the box next starts - or run it again with --now (every server restarts).');
+    await ops.control('apply-ports'); console.log('Applied - every server restarts on its port now.');
+}
+async function customCommand(args) {
+    const [what, value] = args;
+    if (!what) {
+        const r = await ops.admin('/custom');
+        console.log(`Custom-match servers: ${r.configured === null ? `backend default (${r.backendDefault})` : r.count}${r.hidden ? ' - hidden from the public list' : ''}`);
+        if (r.hidden) console.log(`Accounts that can start matches: ${(r.allow || []).join(', ') || '(none)'}`);
+        for (const m of r.live || []) console.log(`  ${m.instance}  code ${m.code}  ${m.mode || ''}  ${m.players || 0} player(s)  ${m.started ? 'in its match' : 'waiting'}${m.host ? `  by ${m.host}` : ''}`);
+        return console.log('Change: rv custom servers <0-4|auto> | hidden on|off | allow name1,name2 | end <instance>');
+    }
+    if (what === 'end') { const r = await ops.admin('/custom/end', 'POST', { instance: String(value || '') }); term('end custom match', String(value || ''));
+        return console.log(r.ended?.length ? `Ended: ${r.ended.join(', ')}` : 'No custom match was running there.'); }
+    const body = what === 'servers' ? { count: value === 'auto' ? null : Number(value) } : what === 'hidden' ? { hidden: value === 'on' }
+        : what === 'allow' ? { allow: String(value || '').split(',').map(x => x.trim()).filter(Boolean) } : null;
+    if (!body) throw new Error('usage: rv custom [servers <0-4|auto> | hidden on|off | allow name1,name2 | end <instance>]');
+    const r = await ops.admin('/custom', 'POST', body); term('custom matches', '', `${what} ${value ?? ''} - terminal (rv)`);
+    console.log(`Custom matches: ${r.count} server(s)${r.hidden ? ', hidden from the public list' : ''}.`);
+}
+async function flexCommand(args) {
+    if (!args[0]) { const r = await ops.admin('/flex'); return console.log(`Team modes share one server: ${r.on ? 'ON' : 'off'}${r.configured === null ? ` (backend default: ${r.backendDefault ? 'on' : 'off'})` : ''} - modes ${(r.modes || []).join(', ')}. Change: rv flex on|off`); }
+    if (!['on', 'off'].includes(args[0])) throw new Error('usage: rv flex [on|off]');
+    const r = await ops.admin('/flex', 'POST', { on: args[0] === 'on' }); term('team modes share one server', args[0]);
+    console.log(r.message || `Team modes share one server: ${args[0]}`);
 }
 
 export async function runCommand(args) {
@@ -112,9 +166,15 @@ export async function runCommand(args) {
         case 'settings': needSetup(); if (!a) throw new Error('usage: rv settings <mode>'); return printSettings(a);
         case 'set':
             needSetup();
-            if (!a || !b || c === undefined) throw new Error('usage: rv set <mode> <setting> <value> [--restart]');
-            term('change settings', a, `${b}=${c}${args.includes('--restart') ? ' (restarted)' : ''} - terminal (rv)`);
-            return console.log(await ops.saveSettings(a, { [b]: c }, { restart: args.includes('--restart') }));
+            if (!a || !b || c === undefined) throw new Error('usage: rv set <mode> <setting> <value> [--restart | --no-restart]');
+            {
+                const restart = args.includes('--restart'), restartIfEmpty = !restart && !args.includes('--no-restart');
+                term('change settings', a, `${b}=${c}${restart ? ' (restarted)' : restartIfEmpty ? ' (restart if empty)' : ''} - terminal (rv)`);
+                return console.log(await ops.saveSettings(a, { [b]: c }, { restart, restartIfEmpty }));
+            }
+        case 'ports': needSetup(); return portsCommand(args.slice(1));
+        case 'custom': needSetup(); return customCommand(args.slice(1));
+        case 'flex': needSetup(); return flexCommand(args.slice(1));
         case 'update': needSetup(); term('update server kit'); return console.log((await ops.update()).message || 'Update started.');
         case 'rollback': needSetup(); term('roll back server kit'); return console.log((await ops.rollback()).message || 'Rollback started.');
         case 'supervisor':
@@ -145,11 +205,11 @@ export async function menu() {
         console.log('\n================ Rumbleverse server ================');
         await safely(printStatus);
         console.log(`
-  1) Refresh status          6) Restart all modes
-  2) Switch a mode on/off    7) Server kit: update / roll back / review status
-  3) Restart a mode          8) Stop / start / restart all servers (supervisor)
-  4) Stop or start a mode    9) Show a log
-  5) Change mode settings    a) Admin panel: owner's one-time sign-in
+  1) Refresh status          6) Restart all modes                  b) Zero Wait (no waiting between matches)
+  2) Switch a mode on/off    7) Server kit: update / roll back     c) Ports & servers
+  3) Restart a mode          8) Stop / start / restart all servers  d) Custom matches
+  4) Stop or start a mode    9) Show a log                         e) Team modes share one server
+  5) Change mode settings    a) Admin panel: owner's sign-in        f) Leave the server list
                              0) Quit`);
         const choice = await ask('\nChoice: ');
         if (choice === '0' || choice === 'q') break;
@@ -177,14 +237,15 @@ export async function menu() {
                 case '5': {
                     const m = await pickMode(); if (!m) return;
                     const s = ops.getSettings(m);
-                    s.settings.forEach((x, k) => console.log(`  ${k + 1}) ${x.label.padEnd(40)} ${x.unset ? '(default)' : x.value}`));
+                    s.settings.forEach((x, k) => console.log(`  ${String(k + 1).padStart(2)}) ${x.label.slice(0, 52).padEnd(52)} ${shownValue(x)}${x.group === 'more' ? '  [more]' : ''}`));
                     const n = Number(await ask('Setting number (empty = back): '));
                     const x = s.settings[n - 1]; if (!x) return;
-                    const v = await ask(`New value for "${x.label}"${hint(x)} [${x.unset ? 'default' : x.value}]: `);
+                    const v = await ask(`New value for "${x.label}"${hint(x)} [${shownValue(x)}]: `);
                     if (v === '') return console.log('  Nothing changed.');
-                    const now = (await ask('Restart this server now to apply it? A match in progress ends. (y/N): ')).toLowerCase() === 'y';
-                    term('change settings', m, `${x.key}=${v}${now ? ' (restarted)' : ''} - terminal (rv)`);
-                    return console.log('  ' + await ops.saveSettings(m, { [x.key]: v }, { restart: now }));
+                    // Like the admin panel's Save: the mode's empty servers restart at once, the others after their match.
+                    const now = (await ask('Also restart servers WITH players now? Their match ends. (y/N): ')).toLowerCase() === 'y';
+                    term('change settings', m, `${x.key}=${v}${now ? ' (restarted)' : ' (restart if empty)'} - terminal (rv)`);
+                    return console.log('  ' + await ops.saveSettings(m, { [x.key]: v }, { restart: now, restartIfEmpty: !now }));
                 }
                 case '6':
                     if ((await ask('Restart every running mode? Players are disconnected. (y/N): ')).toLowerCase() !== 'y') return;
@@ -212,6 +273,42 @@ export async function menu() {
                     const r = issueOwnerPassword('rv menu');
                     if (r.error) return console.log('  ' + r.error);
                     return console.log(`\n  Admin panel - first sign-in (works ONCE, until ${r.expires}):\n    User name: ${r.user}\n    One-time password: ${r.password}\n  You then choose your own user name and password. This is not shown again.`);
+                }
+                case 'b': {
+                    const z = ops.pairsInfo();
+                    console.log(`  Zero Wait: ${z.kind === 'spare' ? 'warm spare' : z.kind === 'pairs' ? 'server pairs' : 'off'} - on for: ${(z.modes || []).join(', ') || 'no mode'}`);
+                    const m = await pickMode(); if (!m) return;
+                    const on = (await ask('Zero Wait on or off? (on/off): ')).toLowerCase();
+                    if (!['on', 'off'].includes(on)) return console.log('  Nothing changed.');
+                    term(`Zero Wait ${on}`, m); return console.log('  ' + ops.setPair(m, on === 'on'));
+                }
+                case 'c': {
+                    await portsCommand([]);
+                    const w = (await ask('s) servers per mode   p) a server port   w) a warm spare port   empty) back: ')).toLowerCase();
+                    if (!['s', 'p', 'w'].includes(w)) return;
+                    const target = w === 's' ? await pickMode() : await ask('Server (e.g. solo-01): '); if (!target) return;
+                    const value = await ask(w === 's' ? 'How many servers (1-8): ' : 'UDP port: '); if (!value) return;
+                    const now = (await ask('Apply now? Every server restarts (matches end). (y/N): ')).toLowerCase() === 'y';
+                    return portsCommand([w === 's' ? 'servers' : w === 'p' ? 'port' : 'spare', target, value, ...(now ? ['--now'] : [])]);
+                }
+                case 'd': {
+                    await customCommand([]);
+                    const w = (await ask('s) servers   h) hide on/off   a) allowed accounts   e) end a match   empty) back: ')).toLowerCase();
+                    if (w === 's') return customCommand(['servers', await ask('Custom-match servers (0-4 or auto): ')]);
+                    if (w === 'h') return customCommand(['hidden', (await ask('Hide from the public list? (on/off): ')).toLowerCase()]);
+                    if (w === 'a') return customCommand(['allow', await ask('Account names, comma separated: ')]);
+                    if (w === 'e') return customCommand(['end', await ask('Server (instance): ')]);
+                    return;
+                }
+                case 'e': {
+                    await flexCommand([]);
+                    const w = (await ask('on / off (empty = back): ')).toLowerCase();
+                    return ['on', 'off'].includes(w) ? flexCommand([w]) : undefined;
+                }
+                case 'f': {
+                    const st = ops.nodeInfo();
+                    if ((await ask(`Type the node id to remove this box from the server list (${st.nodeId}): `)) !== st.nodeId) return console.log('  Nothing changed.');
+                    term('leave the server list'); return console.log('  ' + await ops.leave());
                 }
                 default: return console.log('  Unknown choice.');
             }
