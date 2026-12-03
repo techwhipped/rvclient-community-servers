@@ -34,6 +34,42 @@ if [ "${1:-}" = x4b-tunnel ]; then
             echo "  X4B endpoints: $(remotes | paste -sd' ')"
         fi
     }
+    # X4B's script makes one tunnel interface per X4B site, all with the same address. It labels each connection with
+    # the interface it arrives on (CONNMARK in mangle X4BINP: gre1 -> 0x1000000, gre2 -> 0x2000000 ...) and routes the
+    # replies back into that site's tunnel. Wine binds a game server to ONE interface (the one holding its address), so
+    # players arriving through the other sites never reached it, and its replies could only leave that one interface.
+    # merge (12-03) keeps X4B's per-site behaviour and gives Wine one interface:
+    #   in:  site N's interface sets X4B's label N on each packet and hands it to the first interface (tc ingress
+    #        skbedit + mirred redirect); two mangle rules save that label as the connection's (X4B's own rule would
+    #        label it as the first interface);
+    #   out: a reply leaving the first interface with label N is sent out of site N's interface (tc egress fw + mirred).
+    merge() {
+        local t first addr n=0 m i
+        t="$(tunnels)"; [ -n "$t" ] || { echo "No tunnel to merge."; return 0; }
+        first="$(echo "$t" | head -1)"
+        addr="$(ip -o -4 addr show dev "$first" | awk '{print $4}' | head -1)"
+        if [ -z "$addr" ]; then echo "$first has no address - nothing merged." >&2; return 1; fi
+        tc qdisc del dev "$first" clsact 2>/dev/null; tc qdisc add dev "$first" clsact
+        for i in $(echo "$t" | tail -n +2); do
+            m="$(iptables -t mangle -S X4BINP 2>/dev/null | awk -v d="$i" '$3 == "-i" && $4 == d { for (k = 1; k <= NF; k++) if ($k == "--set-xmark") print $(k + 1) }' | cut -d/ -f1 | head -1)"
+            ip addr del "$addr" dev "$i" 2>/dev/null
+            tc qdisc del dev "$i" ingress 2>/dev/null; tc qdisc del dev "$i" clsact 2>/dev/null; tc qdisc add dev "$i" clsact
+            if [ -n "$m" ]; then
+                tc filter add dev "$i" ingress matchall action skbedit mark "$m" pipe action mirred ingress redirect dev "$first" &&
+                tc filter add dev "$first" egress protocol ip handle "$m/0xff000000" fw action mirred egress redirect dev "$i" && n=$((n + 1))
+            else
+                # no X4B label for it (single-site script or an older one): just hand its packets over
+                tc filter add dev "$i" ingress matchall action mirred ingress redirect dev "$first" && n=$((n + 1))
+            fi
+        done
+        for r in "-j CONNMARK --save-mark --nfmask 0xff000000 --ctmask 0xff000000" "-j ACCEPT"; do
+            # shellcheck disable=SC2086
+            iptables -t mangle -D PREROUTING -i "$first" -m mark ! --mark 0x0/0xff000000 $r 2>/dev/null
+        done
+        iptables -t mangle -I PREROUTING 1 -i "$first" -m mark ! --mark 0x0/0xff000000 -j ACCEPT
+        iptables -t mangle -I PREROUTING 1 -i "$first" -m mark ! --mark 0x0/0xff000000 -j CONNMARK --save-mark --nfmask 0xff000000 --ctmask 0xff000000
+        echo "Merged: $n more tunnel interface(s) hand their packets to $first ($addr); replies leave through the tunnel each connection came in on."
+    }
     case "${1:-status}" in
         install)
             SRC="${2:-}"
@@ -49,10 +85,12 @@ After=network-online.target
 Before=$NAME.service
 
 [Service]
-Type=simple
+Type=oneshot
 RemainAfterExit=yes
+TimeoutStartSec=180
 WorkingDirectory=$DIR
 ExecStart=/bin/bash $SCRIPT
+ExecStartPost=/usr/local/bin/rvmodes x4b-tunnel merge
 
 [Install]
 WantedBy=multi-user.target
@@ -70,6 +108,7 @@ EOF
             echo "A cloud firewall (UpCloud, Hetzner, AWS ...) must let GRE in from those endpoints too."
             echo "Next: rvmodes protect x4b <the protected IP X4B gave you>"
             ;;
+        merge) merge ;;
         status) show; [ -f "$UNIT" ] && journalctl -u "$SVC" -n 8 --no-pager 2>/dev/null | tail -n 8 ;;
         remove)
             echo "Switch the servers back to direct first (rvmodes protect off), or players cannot join."
@@ -80,7 +119,7 @@ EOF
             rm -rf "$DIR"
             echo "Removed. Routing rules the X4B script added go away at the next reboot."
             ;;
-        *) echo "usage: rvmodes x4b-tunnel install <tunnel.sh> | status | remove" >&2; exit 1 ;;
+        *) echo "usage: rvmodes x4b-tunnel install <tunnel.sh> | status | merge | remove" >&2; exit 1 ;;
     esac
     exit 0
 fi
