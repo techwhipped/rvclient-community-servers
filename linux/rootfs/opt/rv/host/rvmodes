@@ -92,7 +92,7 @@ Before=$NAME.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-TimeoutStartSec=180
+TimeoutStartSec=600
 WorkingDirectory=$DIR
 ExecStart=/bin/bash $SCRIPT
 ExecStartPost=/usr/local/bin/rvmodes x4b-tunnel merge
