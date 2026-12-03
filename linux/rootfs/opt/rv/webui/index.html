@@ -1593,6 +1593,7 @@ function serversView() {
     <div class="card"><div class="card-h"><div class="grow"><h2>Server box</h2><p>${esc(n.name)}${st.supError ? ` - <span class="off-t">${esc(st.supError)}</span>` : ''}</p></div>
       <div class="acts"><span class="badge accent">${ic('tag')} Newest server kit ${esc(cache.serverRelease || '-')}</span></div></div>
       <div class="card-b"><div class="boxes">${boxCard(n)}</div></div></div>
+    ${protectCard()}
     ${me?.role === 'owner' && n.id !== 'this-box' ? `<div class="card"><div class="card-h"><div class="grow"><h2>Leave the server list</h2>
       <p>Removes this box from the rVclient server list (do this before deleting the machine) and stops its game servers. Setting it up again needs a new registration.</p></div>
       <div class="acts"><button class="btn danger" id="leavebtn">${ic('trash')} Leave the server list</button></div></div></div>` : ''}`;
@@ -1615,6 +1616,8 @@ function bind(root) {
   };
   const fb = root.querySelector('#flexbtn');
   if (fb) fb.onclick = () => flexDialog();
+  root.querySelectorAll('[data-protect]').forEach(b => b.onclick = () => protectDialog(b.dataset.protect));
+  if (root.querySelector('#protcard') && (!protInfo || Date.now() - protInfo.at > 30000)) loadProtection();
   const zw = root.querySelector('#zwmethod');
   if (zw) zw.onchange = () => setZeroWaitMethod(zw.value);
   root.querySelectorAll('[data-srvset]').forEach(b => b.onclick = () => settingsDialog(b.dataset.inst));
@@ -1717,6 +1720,87 @@ async function portsDialog() {
 }
 // Custom matches (12-03, Windows RV Modes' Custom matches window): how many custom-match servers this box runs, whether its
 // custom server is hidden from the public list (then only the named accounts start matches), and the live ones with End match.
+// ---- Addresses & DDoS protection (12-03): the address players join (IN USE), the box's own address, IPv6, private
+// network, the box's own X4B tunnel - and the switch to it / back to direct. Read every 30 s at most.
+let protInfo = null;
+async function loadProtection() {
+  try { protInfo = { ...(await get('/api/protection')), at: Date.now() }; } catch (e) { protInfo = { error: e.message, at: Date.now() }; }
+  const el = document.querySelector('#protcard');
+  if (el) { el.outerHTML = protectCard(); bind(document.querySelector('#protcard')); }
+}
+function protectCard() {
+  const p = protInfo, a = p?.addresses || {};
+  const head = `<div class="card-h"><div class="grow"><h2>Addresses &amp; DDoS protection</h2><p>Where players connect, and protection through your own X4B tunnel.</p></div>
+    <div class="acts">${me?.role === 'owner' && p && !p.error ? (p.route?.mode === 'protected'
+      ? `<button class="btn" data-protect="off">${ic('power')} Switch protection off</button>`
+      : `<button class="btn primary" data-protect="on">${ic('shield')} Set up X4B protection</button>`) : ''}</div></div>`;
+  if (!p) return `<div class="card" id="protcard">${head}<div class="card-b"><p class="small dim">Loading...</p></div></div>`;
+  if (p.error) return `<div class="card" id="protcard">${head}<div class="card-b"><p class="small off-t">${esc(p.error)}</p></div></div>`;
+  const on = p.route?.mode === 'protected';
+  const inUse = '<span class="badge ok">IN USE</span>';
+  const tun = new Map((p.tunnels || []).map(t => [t.address, t]));
+  const row = (label, value, note = '') => `<div style="display:flex;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);align-items:center;flex-wrap:wrap">
+    <span class="small dim" style="width:170px">${label}</span><span class="mono">${value}</span>${note ? `<span class="small">${note}</span>` : ''}</div>`;
+  const v6 = a.ipv6 ? `${esc(a.ipv6)}` : (a.public6 || [])[0] ? esc(a.public6[0].address) : '';
+  const rows = [
+    row('Players join', `<b>${esc(a.registered || '-')}</b>`, `${inUse} ${on ? `<span class="badge ok">${ic('shield')} ${esc(p.route.provider || 'DDoS')} protected</span>` : '<span class="badge warn">direct - not protected</span>'}`),
+    ...(on ? [row('Servers listen on', esc(p.route.listen), `<span class="small dim">through the ${esc(tun.get(p.route.listen)?.type || 'tunnel')} tunnel</span>`),
+      row("Box's own IPv4", esc(p.route.directIp || a.direct || '-'), '<span class="small dim">hidden from players - keep it private</span>'),
+      row('Direct game traffic', p.lock ? 'dropped' : 'open', `<span class="small dim">UDP ${p.range[0]}-${p.range[1]} not coming through the tunnel</span>`)] : []),
+    row('IPv6', v6 || '<span class="dim">none on this box</span>', v6 ? `<span class="small dim">${a.ipv6 && a.ipMode !== 'v4' ? 'used for players' : 'not used - players join over IPv4'}</span>` : ''),
+    ...(a.private4 || []).filter(x => !tun.has(x.address)).map(x => row('Private network', esc(x.address), `<span class="small dim">${esc(x.ifc)} - same data centre / network only</span>`)),
+    ...(p.tunnels || []).map(t => row(`${esc(t.type)} tunnel ${esc(t.ifc)}`, esc(t.address), `<span class="small ${t.rxPackets === 0 ? 'off-t' : 'dim'}">packets in ${t.rxPackets ?? '-'} / out ${t.txPackets ?? '-'}${t.rxPackets === 0 ? ' - nothing received yet: check the firewall lets GRE in' : ''}</span>`)),
+    row('Internet sees', esc(a.seen?.v4 || '-') + (a.seen?.v6 ? ` / ${esc(a.seen.v6)}` : ''), a.seen?.v4 && a.direct && a.seen.v4 !== a.direct ? `<span class="small off-t">differs from the box's address ${esc(a.direct)}</span>` : ''),
+  ];
+  const notes = [p.kitError ? `<div class="note">${ic('warn')} ${esc(p.kitError)}</div>` : '',
+    p.pending ? `<div class="note">${ic('warn')} Switching to ${esc(p.pending.mode)} as soon as no server has a player.</div>` : ''].join('');
+  return `<div class="card" id="protcard">${head}<div class="card-b">${notes}${rows.join('')}</div></div>`;
+}
+async function protectDialog(what) {
+  const p = protInfo || {};
+  if (what === 'off') {
+    const now = await dialog({ title: 'Switch DDoS protection off?', message: `Players are sent to this box's own address (${esc(p.route?.directIp || p.addresses?.direct || '')}) again - it is then no longer hidden. The switch waits until no server has a player, unless you switch now (matches end).`, confirm: 'Switch off when empty', icon: 'shield' });
+    if (now) { try { const r = await post('/api/protection', { mode: 'direct' }); toast(r.message); protInfo = null; refresh(true); } catch (e) { toast(e.message, true); } }
+    return;
+  }
+  const t = p.tunnels || [], [, , lo, hi] = p.range || [7777, 8099, 7777, 8099], box = p.addresses?.direct || '';
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="prt">
+    <div class="m-head"><div class="m-ic">${ic('shield')}</div><div class="grow"><h3 id="prt">X4B DDoS protection</h3>
+      <p>Players connect to an X4B protected address; X4B filters attacks and passes the game traffic to this box through a GRE tunnel, so the box's own address stays hidden and players keep their real IPs.</p></div></div>
+    <div class="notes" style="max-height:60vh">
+      <h4 style="margin:4px 0">1. In the X4B dashboard (x4b.net)</h4>
+      <ol class="small" style="margin:0 0 8px 18px;line-height:1.6">
+        <li>Tunnels &gt; add a tunnel: backend address <b class="mono">${esc(box || "this box's IPv4")}</b>, protocol <b>GRE</b>.</li>
+        <li>Ports &gt; add a rule: UDP range <b class="mono">${lo}-${hi}</b>, backend method <b>Encapsulated (NAT)</b>, that tunnel, the generic UDP / Layer-4 filter (not a game preset).</li>
+        <li>Tunnels &gt; Action &gt; Setup Tunnel &gt; Linux &gt; <b>Download Tunnel Script</b> (tunnel.sh). Keep it private - it holds the tunnel key.</li></ol>
+      <h4 style="margin:4px 0">2. On this machine (SSH, as root)</h4>
+      <p class="small"><span class="mono">rvmodes x4b-tunnel install ./tunnel.sh</span> - runs it now and at every boot. Your firewall (ufw and the cloud provider's) must let GRE (IP protocol 47) in from X4B's filtering endpoints.</p>
+      <p class="small">Tunnel on this box now: ${t.length ? t.map(x => `<b class="mono">${esc(x.ifc)} ${esc(x.address)}</b> (packets in ${x.rxPackets ?? '-'})`).join(', ') : '<span class="off-t">none yet</span>'}</p>
+      <h4 style="margin:12px 0 4px">3. Switch the servers to it</h4>
+      <label class="field"><span>Protected IP from X4B (players connect here)</span><input id="pr-ip" class="mono" placeholder="e.g. 103.77.224.12" style="width:240px"></label>
+      ${t.length > 1 ? `<label class="field"><span>Tunnel address on this box</span><select id="pr-listen" style="width:240px">${t.map(x => `<option value="${esc(x.address)}">${esc(x.ifc)} ${esc(x.address)}</option>`).join('')}</select></label>` : ''}
+      <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:10px"><input type="checkbox" id="pr-lock" checked> Drop game traffic that does not come through the tunnel (recommended)</label>
+      <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="pr-now"> Switch now - matches in progress end (otherwise it waits until no server has a player)</label>
+    </div>
+    <div class="modal-acts"><button class="btn ghost" data-x>Close</button><button class="btn primary" data-ok ${t.length ? '' : 'disabled title="Install the tunnel first"'}>Switch to X4B</button></div></div>`;
+  const close = () => { back.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  back.querySelector('[data-x]').onclick = close;
+  back.querySelector('[data-ok]').onclick = async () => {
+    const ip = back.querySelector('#pr-ip').value.trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return toast('Give the protected IPv4 address X4B shows for your service.', true);
+    try {
+      const r = await post('/api/protection', { mode: 'protected', ip, provider: 'X4B', listen: back.querySelector('#pr-listen')?.value || '',
+        lock: back.querySelector('#pr-lock').checked, now: back.querySelector('#pr-now').checked });
+      close(); toast(r.message); protInfo = null; refresh(true);
+    } catch (e) { toast(e.message, true); }
+  };
+  document.addEventListener('keydown', key);
+  document.body.appendChild(back);
+}
 // Custom-match and flex servers: Stop / Start / Restart each one (12-03). A server stopped here stays stopped - the kit
 // no longer starts it again by itself - until Start.
 function serverRowsHtml(list) {

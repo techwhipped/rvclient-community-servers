@@ -16,6 +16,75 @@ if [ "${1:-}" = app ]; then
     exit 1
 fi
 
+# DDoS protection tunnel (12-03): X4B's own tunnel script (from the X4B dashboard: Tunnels > Action > Setup Tunnel >
+# Linux > Download Tunnel Script) on this host - kept root-only (it holds the GRE key), run now and at every boot before
+# the server. Then switch the servers to it inside: rvmodes protect x4b <protected IP>.
+#   rvmodes x4b-tunnel install ./tunnel.sh | status | remove
+if [ "${1:-}" = x4b-tunnel ]; then
+    shift
+    if [ "$(id -u)" != 0 ]; then exec sudo "$0" x4b-tunnel "$@"; fi
+    DIR=/etc/rvserver-x4b; SCRIPT="$DIR/tunnel.sh"; SVC=rv-x4b-tunnel; UNIT="/etc/systemd/system/$SVC.service"
+    tunnels() { ip -o -d link show 2>/dev/null | awk -F': ' '/ (gre|ipip) remote /{print $2}' | sed 's/@.*//' | grep -v '^\(gre0\|tunl0\)$'; }
+    remotes() { ip -o -d link show 2>/dev/null | grep -oE '(gre|ipip) remote [0-9.]+' | awk '{print $3}' | sort -u; }
+    show() {
+        echo "Tunnel service: $(systemctl is-active $SVC 2>/dev/null) ($(systemctl is-enabled $SVC 2>/dev/null) at boot)"
+        local t; t="$(tunnels)"
+        if [ -z "$t" ]; then echo "No GRE / IPIP tunnel on this machine yet."; else
+            for i in $t; do echo "  $i: $(ip -o -4 addr show dev "$i" | awk '{print $4}' | paste -sd' ')  packets in $(cat /sys/class/net/$i/statistics/rx_packets) / out $(cat /sys/class/net/$i/statistics/tx_packets)"; done
+            echo "  X4B endpoints: $(remotes | paste -sd' ')"
+        fi
+    }
+    case "${1:-status}" in
+        install)
+            SRC="${2:-}"
+            if [ ! -f "$SRC" ]; then echo "usage: rvmodes x4b-tunnel install <tunnel.sh from the X4B dashboard>" >&2; exit 1; fi
+            mkdir -p "$DIR"; chmod 700 "$DIR"; install -m 700 "$SRC" "$SCRIPT"
+            printf 'ip_gre\nipip\n' > /etc/modules-load.d/rv-x4b.conf; modprobe ip_gre 2>/dev/null; modprobe ipip 2>/dev/null
+            cat > "$UNIT" <<EOF
+# Written by rvmodes x4b-tunnel install - the X4B DDoS-protection tunnel for the Rumbleverse server.
+[Unit]
+Description=X4B DDoS-protection tunnel (Rumbleverse server)
+Wants=network-online.target
+After=network-online.target
+Before=$NAME.service
+
+[Service]
+Type=simple
+RemainAfterExit=yes
+WorkingDirectory=$DIR
+ExecStart=/bin/bash $SCRIPT
+
+[Install]
+WantedBy=multi-user.target
+EOF
+            systemctl daemon-reload && systemctl enable "$SVC" >/dev/null 2>&1 && systemctl restart "$SVC"
+            echo "Tunnel script installed in $DIR (root only) and started; it runs at every boot before the server."
+            sleep 5; show
+            R="$(remotes | paste -sd' ')"
+            if [ -n "$R" ] && command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q 'Status: active'; then
+                echo "ufw is on: the tunnel needs GRE (IP protocol 47) from the X4B endpoints ($R)."
+                ANS=n; [ -t 0 ] && read -r -p "Allow it in ufw now? (y/N) " ANS
+                if [ "$ANS" = y ] || [ "$ANS" = Y ]; then for e in $R; do ufw allow proto gre from "$e" comment 'X4B tunnel' >/dev/null && echo "  ufw: GRE from $e allowed"; done
+                else echo "  Later: for each endpoint: ufw allow proto gre from <endpoint>"; fi
+            fi
+            echo "A cloud firewall (UpCloud, Hetzner, AWS ...) must let GRE in from those endpoints too."
+            echo "Next: rvmodes protect x4b <the protected IP X4B gave you>"
+            ;;
+        status) show; [ -f "$UNIT" ] && journalctl -u "$SVC" -n 8 --no-pager 2>/dev/null | tail -n 8 ;;
+        remove)
+            echo "Switch the servers back to direct first (rvmodes protect off), or players cannot join."
+            ANS=y; [ -t 0 ] && read -r -p "Remove the X4B tunnel service from this machine? (y/N) " ANS
+            if [ "$ANS" != y ] && [ "$ANS" != Y ]; then echo "Nothing changed."; exit 0; fi
+            systemctl disable --now "$SVC" >/dev/null 2>&1; rm -f "$UNIT" /etc/modules-load.d/rv-x4b.conf; systemctl daemon-reload
+            for i in $(tunnels); do ip link del "$i" 2>/dev/null && echo "  removed tunnel $i"; done
+            rm -rf "$DIR"
+            echo "Removed. Routing rules the X4B script added go away at the next reboot."
+            ;;
+        *) echo "usage: rvmodes x4b-tunnel install <tunnel.sh> | status | remove" >&2; exit 1 ;;
+    esac
+    exit 0
+fi
+
 # Who and from where - written into the admin panel's audit log next to each change.
 FROM="${SSH_CLIENT%% *}"; [ -n "$FROM" ] || FROM="this machine"
 ENV_ARGS=(-e "RV_TERMINAL_USER=${SUDO_USER:-${USER:-terminal}}" -e "RV_TERMINAL_FROM=$FROM")

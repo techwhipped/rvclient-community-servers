@@ -58,7 +58,9 @@ function permFor(method, path) {
     if (method === 'GET' && (path === '/api/custom' || path === '/api/flex')) return 'servers.view';
     if (method === 'POST' && (path === '/api/custom' || path === '/api/flex')) return 'servers.settings';
     if (method === 'POST' && path === '/api/custom/end') return 'servers.restart';
-    if (path === '/api/leave') return 'team';   // owner only: removes this box from the server list
+    if (path === '/api/leave') return 'team';
+    if (method === 'GET' && path === '/api/protection') return 'servers.view';
+    if (method === 'POST' && path === '/api/protection') return 'team';   // owner only: where every player connects   // owner only: removes this box from the server list
     if (method === 'POST' && path === '/api/ports') return 'servers.settings';
     if (method === 'POST' && /^\/api\/settings\//.test(path)) return 'servers.settings';
     if (path === '/api/node/update' || path === '/api/node/rollback') return 'servers.update';
@@ -198,6 +200,20 @@ export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080
                 const r = await ops.setFlex(on === true);
                 did('team modes share one server', on ? 'on' : 'off');
                 return send(200, { success: true, message: r.message || `Team modes share one server: ${on ? 'on' : 'off'}` });
+            }
+            // DDoS protection (12-03): the box's own X4B / GRE tunnel - status, switch on, switch off.
+            if (route === 'GET /api/protection') return send(200, { success: true, ...(await ops.protection()), addresses: await ops.addresses() });
+            if (route === 'POST /api/protection') {
+                const b = await readBody(req);
+                if (b.mode === 'direct') {
+                    const r = await ops.clearProtection({ now: b.now === true });
+                    did('DDoS protection off', '', b.now ? 'now' : 'when empty');
+                    return send(200, { success: true, message: r.message });
+                }
+                const r = await ops.setProtection({ ip: b.ip, listen: b.listen || '', ports: b.ports || '', provider: String(b.provider || 'X4B').slice(0, 32),
+                    now: b.now === true, lock: b.lock !== false });
+                did('DDoS protection on', String(b.ip || ''), `${b.provider || 'X4B'}${b.now ? ', now' : ''}`);
+                return send(200, { success: true, message: r.message });
             }
             if (route === 'POST /api/leave') {
                 // rv leave on the page (12-03): remove this box from the rVclient server list and stop its game servers.

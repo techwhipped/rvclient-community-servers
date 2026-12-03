@@ -250,6 +250,116 @@ export function nodeInfo() {
         publicIp: s.publicIp || '', kitVersion: kitVersion() };
 }
 
+// The box's addresses (12-03): the one players join (registered), the kit's IPv6 setting, every address on the network
+// adapters (public / private IPv4, public / local IPv6 - link-local fe80:: left out, nobody else can use it) and what the
+// internet sees (cached 10 minutes, so status stays quick).
+const privateV4 = a => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.)/.test(a);
+const ADDR_CACHE = join(STATE_DIR, 'addresses.json');
+async function seenFromInternet(fresh) {
+    const cached = readJson(ADDR_CACHE, null);
+    if (!fresh && cached && Date.now() - cached.at < 10 * 60000) return cached;
+    const ask = async (url, family) => {
+        try {
+            const t = (await (await fetch(url, { signal: AbortSignal.timeout(4000) })).text()).trim();
+            return net.isIP(t) === family ? t : '';
+        } catch { return ''; }
+    };
+    const [v4, v6] = await Promise.all([ask('https://api.ipify.org', 4), ask('https://api6.ipify.org', 6)]);
+    const r = { at: Date.now(), v4, v6 };
+    try { writeJson(ADDR_CACHE, r); } catch { /* not set up yet */ }
+    return r;
+}
+export async function addresses({ live = true, fresh = false } = {}) {
+    const s = readState(), node = readJson(INSTANCES, {})?.node || {};
+    // registered = where players are sent now (the kit's node address: the protected one while protection is on);
+    // direct = the box's own public IPv4.
+    const route = node.gameRoute?.mode === 'protected' ? node.gameRoute : null;
+    const out = { registered: node.publicIp || s.publicIp || '', direct: route?.directIp || s.publicIp || node.publicIp || '',
+        route, ipv6: node.publicIp6 || '', ipMode: node.ipMode || 'v4',
+        public4: [], private4: [], public6: [], local6: [], seen: null };
+    const seen = new Set();
+    for (const [ifc, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) {
+        if (a.internal || seen.has(a.address)) continue;
+        seen.add(a.address);
+        const v4 = a.family === 'IPv4' || a.family === 4;
+        if (v4) (privateV4(a.address) ? out.private4 : out.public4).push({ ifc, address: a.address });
+        else if (/^fe[89ab]/i.test(a.address)) continue;                       // link-local
+        else (/^f[cd]/i.test(a.address) ? out.local6 : out.public6).push({ ifc, address: a.address });
+    }
+    if (live) out.seen = await seenFromInternet(fresh);
+    return out;
+}
+
+// ---- DDoS protection (12-03): the box owner's own X4B (or other GRE / IPIP) tunnel ----
+// The tunnel itself is X4B's own script on the host (rvmodes x4b-tunnel install tunnel.sh: GRE key, MTU, every
+// filtering endpoint and the replies through the tunnel they came from). Here: find the tunnel's address on the box,
+// switch the kit's game route (servers listen on the tunnel, players get the protected address), and optionally
+// drop game traffic that does not come through the tunnel (nftables table rv_protect).
+const TUNNEL_TYPES = { 778: 'GRE', 768: 'IPIP', 776: 'SIT' };
+export function tunnelInterfaces() {
+    const out = [];
+    for (const [ifc, list] of Object.entries(os.networkInterfaces())) {
+        let type = '';
+        try { type = TUNNEL_TYPES[Number(readFileSync(`/sys/class/net/${ifc}/type`, 'utf8'))] || ''; } catch { /* not Linux */ }
+        if (!type && !/x4b|gre|tun/i.test(ifc)) continue;
+        const stat = k => { try { return Number(readFileSync(`/sys/class/net/${ifc}/statistics/${k}`, 'utf8')) || 0; } catch { return null; } };
+        for (const a of list || []) if (!a.internal && (a.family === 'IPv4' || a.family === 4))
+            out.push({ ifc, type: type || 'tunnel', address: a.address, rxPackets: stat('rx_packets'), txPackets: stat('tx_packets') });
+    }
+    return out;
+}
+// The UDP range every server (and spare) of this box uses - what the protection must forward.
+// Every server the supervisor runs counts - custom-match (+200), flex-02 and warm spares included - plus the configured
+// ports. suggest = the range to set at the protection: up to 8099 like our own boxes, so servers added later fit.
+export async function gamePortRange() {
+    const ports = portsInfo().servers.flatMap(x => [x.port, x.sparePort]);
+    try { for (const i of (await admin('/instances')).instances || []) ports.push(i.port, i.nextPort); } catch { /* supervisor down */ }
+    const ok = ports.map(Number).filter(p => Number.isInteger(p) && p > 0);
+    const lo = ok.length ? Math.min(...ok) : 7777, hi = ok.length ? Math.max(...ok) : 8099;
+    return [lo, hi, Math.min(lo, 7777), Math.max(hi, 8099)];
+}
+export async function protection() {
+    let k = null, kitError = '';
+    try { k = await admin('/game-route'); } catch (e) { kitError = /not found|404/i.test(e.message) ? 'update the server kit first (this kit cannot switch the route from the box)' : e.message; }
+    const st = readState().protection || {};
+    return { route: k?.route || null, pending: k?.pending || null, publicIp: k?.publicIp || '', kitError,
+        tunnels: tunnelInterfaces(), range: await gamePortRange(), lock: st.lock !== false, saved: st };
+}
+export async function setProtection({ ip, listen, ports, provider = 'X4B', now = false, lock = true } = {}) {
+    const tunnels = tunnelInterfaces();
+    if (!listen) {
+        if (tunnels.length === 1) listen = tunnels[0].address;
+        else if (!tunnels.length) throw new Error('No tunnel on this box yet. Install the protection\'s tunnel first: rvmodes x4b-tunnel install tunnel.sh (on the host).');
+        else throw new Error(`Several tunnel addresses (${tunnels.map(t => `${t.ifc} ${t.address}`).join(', ')}) - say which one: the tunnel address`);
+    }
+    const [, , sLo, sHi] = await gamePortRange();
+    const range = ports || `${sLo}-${sHi}`;   // what the X4B port rule covers (checked against every server's port)
+    const r = await admin('/game-route', 'POST', { mode: 'protected', ip: String(ip || '').trim(), listen, ports: range, provider, now });
+    updateState({ protection: { provider, ip, listen, ports: range, lock: lock !== false, at: new Date().toISOString() } });
+    return r;
+}
+export async function clearProtection({ now = false } = {}) {
+    const r = await admin('/game-route', 'POST', { mode: 'direct', now });
+    updateState({ protection: { ...(readState().protection || {}), off: new Date().toISOString() } });
+    await syncProtectLock({ route: r.route });
+    return r;
+}
+// Game traffic only through the tunnel: UDP to the game ports on any other address of the box is dropped (no ICMP
+// answers, nothing reaches the servers). On while the route is protected and the owner left "lock" on; re-applied at
+// every start (nftables rules do not survive a reboot).
+export async function syncProtectLock({ route } = {}) {
+    let rt = route;
+    if (rt === undefined) { try { rt = (await admin('/game-route')).route; } catch { return 'unknown'; } }
+    const { spawnSync } = await import('node:child_process');
+    const nft = (args, input) => spawnSync('nft', args, { input, encoding: 'utf8' });
+    const want = rt?.mode === 'protected' && rt.listen && (readState().protection || {}).lock !== false;
+    nft(['delete', 'table', 'inet', 'rv_protect']);
+    if (!want) return 'off';
+    const [lo, hi] = await gamePortRange();
+    const r = nft(['-f', '-'], `table inet rv_protect {\n  chain input {\n    type filter hook input priority -10; policy accept;\n    iifname "lo" accept\n    udp dport ${lo}-${hi} ip daddr != ${rt.listen} drop\n    meta nfproto ipv6 udp dport ${lo}-${hi} drop\n  }\n}\n`);
+    return r.status === 0 ? `on (UDP ${lo}-${hi} only through ${rt.listen})` : `failed: ${(r.stderr || '').trim()}`;
+}
+
 export function system() {
     const mem = {};
     try {

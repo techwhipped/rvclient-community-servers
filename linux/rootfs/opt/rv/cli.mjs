@@ -20,6 +20,9 @@ export const HELP = colorHelp(`Rumbleverse server - terminal admin
   rv menu                              interactive menu
   rv status                            modes, players, memory, supervisor
   rv node                              your server as the backend sees it (review status, versions)
+  rv ip                                addresses: the one players join, IPv4 / IPv6, private network
+  rv protect [x4b <protected IP> | off [--now]]
+                                       DDoS protection through your own X4B tunnel (rv protect = status + steps)
   rv mode <mode> on|off                switch a mode on or off
   rv start|stop|restart <mode|server>  control a mode's servers, or one server (solo-02, custom-01...)
   rv restart-all                       restart every running mode
@@ -53,10 +56,104 @@ const gb = mb => mb == null ? '-' : `${(mb / 1024).toFixed(1)} GB`;
 const up = s => !s ? '-' : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m`;
 const EDITION = { official: c.magenta('official'), private: c.blue('private'), community: c.green('community') };
 
+// ---- addresses (12-03): the one players join, IPv6, private network, what the internet sees ----
+const IP_MODE = { v4: 'IPv4 only', both: 'IPv4 + IPv6 (fastest wins)', v6: 'IPv6 first' };
+const v6Text = a => a.ipv6 ? `${c.bold(a.ipv6)} ${a.ipMode === 'v4' ? c.gray('(set, not used: IPv4 only)') : c.green(`(${IP_MODE[a.ipMode] || a.ipMode})`)}`
+    : a.public6[0] ? `${a.public6[0].address} ${c.gray('(on this box, not used - players join over IPv4)')}`
+    : a.seen?.v6 ? `${a.seen.v6} ${c.gray('(the internet sees it, not used)')}` : c.gray('none on this box');
+function addressWarnings(a) {
+    const w = [];
+    // What the internet sees is the box's OWN address (outgoing traffic does not go through the protection).
+    if (a.seen?.v4 && a.direct && a.seen.v4 !== a.direct)
+        w.push(`The internet sees this box as ${a.seen.v4}, but its address is set to ${a.direct} - if the box moved, run the setup again (rv setup).`);
+    if (!a.route && a.direct && !a.public4.some(x => x.address === a.direct) && a.private4.length && !a.public4.length)
+        w.push(`This box is behind a router (only private addresses on it): forward the game's UDP ports to ${a.private4[0].address}.`);
+    return w;
+}
+const IN_USE = () => c.green(c.bold('IN USE'));
+async function printAddressesShort() {
+    const a = await ops.addresses();
+    const tun = new Set(ops.tunnelInterfaces().map(t => t.address));
+    const priv = a.private4.filter(x => !tun.has(x.address)).map(x => `${x.address} ${c.gray(`(${x.ifc})`)}`).join(', ');
+    const join = a.route
+        ? `${c.bold(a.registered)} ${IN_USE()} ${c.green(`${sym.ok} ${a.route.provider || 'DDoS'} protected`)}   ${c.gray('Box')} ${a.direct} ${c.gray('(hidden)')}`
+        : `${c.bold(a.registered || '-')} ${IN_USE()} ${c.gray('direct, not protected')}`;
+    console.log(`  ${c.gray('Players join')} ${join}   ${c.gray('IPv6')} ${v6Text(a)}${priv ? `   ${c.gray('Private')} ${priv}` : ''}`);
+    for (const m of addressWarnings(a)) console.log('  ' + warn(m));
+}
+async function printAddresses() {
+    const a = await ops.addresses({ fresh: true });
+    const tunnels = ops.tunnelInterfaces(), tun = new Map(tunnels.map(t => [t.address, t]));
+    console.log(heading('Addresses'));
+    if (a.route) {
+        console.log(`  ${pad(c.gray('Players join'), 22)}${c.bold(a.registered)} ${IN_USE()} ${c.gray(`(IPv4, ${a.route.provider || 'DDoS'} protected address)`)}`);
+        console.log(`  ${pad(c.gray('Through the tunnel'), 22)}${a.route.listen} ${c.gray('(the servers listen here)')}`);
+        console.log(`  ${pad(c.gray("Box's own IPv4"), 22)}${a.direct} ${c.gray('(not given to players - keep it private)')}`);
+    } else console.log(`  ${pad(c.gray('Players join'), 22)}${c.bold(a.registered || '-')} ${IN_USE()} ${c.gray('(IPv4, direct - no DDoS protection: rv protect)')}`);
+    console.log(`  ${pad(c.gray('IPv6 for players'), 22)}${v6Text(a)}`);
+    const same = (s, r) => !s ? c.gray('no answer') : !r || s === r ? `${s} ${c.green(sym.ok)}` : c.yellow(`${s} (differs)`);
+    console.log(`  ${pad(c.gray('Internet sees'), 22)}IPv4 ${same(a.seen?.v4, a.direct)}   IPv6 ${a.seen?.v6 ? a.seen.v6 : c.gray('none')}`);
+    console.log(`  ${c.gray('On this box:')}`);
+    const row = (x, fam, what) => console.log(`    ${pad(c.cyan(x.ifc), 10)}${pad(fam, 6)}${pad(c.bold(x.address), 42)}${what}`);
+    a.public4.forEach(x => row(x, 'IPv4', x.address === a.registered ? c.green('public - players join here') : x.address === a.direct && a.route ? 'public - the box (hidden behind the protection)' : 'public'));
+    a.private4.forEach(x => row(x, 'IPv4', tun.has(x.address) ? (a.route?.listen === x.address ? c.green(`${tun.get(x.address).type} tunnel - in use, servers listen here`) : `${tun.get(x.address).type} tunnel - not used`)
+        : c.gray('private - same data centre / network only')));
+    a.public6.forEach(x => row(x, 'IPv6', x.address === a.ipv6 ? c.green('public - set for players') : 'public'));
+    a.local6.forEach(x => row(x, 'IPv6', c.gray('local network only')));
+    if (![a.public4, a.private4, a.public6, a.local6].some(l => l.length)) console.log(c.gray('    (none found)'));
+    for (const m of addressWarnings(a)) console.log('  ' + warn(m));
+    const [lo, hi] = await ops.gamePortRange();
+    console.log(c.gray(`  Game ports: UDP ${lo}-${hi}`));
+}
+
+// ---- DDoS protection (12-03): the box owner's own X4B tunnel ----
+const X4B_STEPS = (box, lo, hi) => [
+    `In the X4B dashboard (x4b.net), your protection service:`,
+    `  1. Tunnels > add a tunnel: backend address ${c.bold(box || "this box's IPv4")}, protocol ${c.bold('GRE')}.`,
+    `  2. Ports > add a rule: UDP range ${c.bold(`${lo}-${hi}`)}, backend method ${c.bold('Encapsulated (NAT)')} (keeps players' real IPs),`,
+    `     that tunnel, the generic UDP / Layer-4 filter (not a game preset).`,
+    `  3. Tunnels > Action > Setup Tunnel > Linux > ${c.bold('Download Tunnel Script')} (tunnel.sh) and copy it to this machine.`,
+    `On this machine (the host, as root):`,
+    `  4. ${cmd('rvmodes x4b-tunnel install ./tunnel.sh')}   (runs it now and at every boot; keep the file private - it holds the GRE key)`,
+    `     Your firewall must let GRE (IP protocol 47) in from X4B's filtering endpoints (the tunnel's Information page).`,
+    `  5. ${cmd('rv protect x4b <protected IP>')}   (the protected address X4B gave you; the tunnel address is found by itself)`,
+    `Players then join through X4B; the box's own address stays private. Back to direct any time: ${cmd('rv protect off')}`,
+];
+async function protectCommand(args) {
+    const [what, ip, ...rest] = args;
+    const now = rest.includes('--now') || ip === '--now', noLock = rest.includes('--no-lock');
+    if (what === 'off' || what === 'direct') {
+        const r = await ops.clearProtection({ now }); term('DDoS protection off', '', now ? 'now - terminal (rv)' : 'when empty - terminal (rv)');
+        return console.log(ok(r.message));
+    }
+    if (what === 'x4b' || what === 'on') {
+        if (!ip || ip === '--now') throw new Error('usage: rv protect x4b <protected IP> [tunnel address] [--now] [--no-lock]');
+        const listen = rest.find(x => /^\d{1,3}(\.\d{1,3}){3}$/.test(x)) || '';
+        const r = await ops.setProtection({ ip, listen, provider: 'X4B', now, lock: !noLock }); term('DDoS protection on', ip, `X4B${now ? ', now' : ''} - terminal (rv)`);
+        console.log(ok(r.message));
+        return console.log(info(noLock ? 'Direct game traffic stays open (--no-lock).' : 'Once it applies, game traffic that does not come through the tunnel is dropped.'));
+    }
+    if (what) throw new Error('usage: rv protect [x4b <protected IP> [tunnel address] [--now] [--no-lock] | off [--now]]');
+    const p = await ops.protection();
+    const a = await ops.addresses();
+    const [, , lo, hi] = p.range;   // the range to set at X4B (covers every server, room to grow)
+    console.log(heading('DDoS protection'));
+    if (p.kitError) console.log('  ' + warn(p.kitError));
+    if (p.route?.mode === 'protected') {
+        console.log(`  ${c.green(`${sym.up} ON`)} - ${p.route.provider || 'protection'}: players join ${c.bold(p.route.ip)} ${IN_USE()}, the servers listen on ${p.route.listen}`);
+        console.log(`  ${c.gray("Box's own address")} ${p.route.directIp || a.direct} ${c.gray('(hidden)')}   ${c.gray('Direct game traffic')} ${p.lock ? c.green('dropped') : c.yellow('still open (--no-lock)')}`);
+    } else console.log(`  ${c.gray(`${sym.off} OFF`)} - players join ${c.bold(a.registered || '-')} ${IN_USE()} directly`);
+    if (p.pending) console.log('  ' + warn(`Switching to ${p.pending.mode} as soon as no server has a player (waiting since ${new Date(p.pending.since).toLocaleTimeString()}). Add --now to switch at once.`));
+    if (p.tunnels.length) for (const t of p.tunnels) console.log(`  ${c.gray('Tunnel')} ${c.cyan(t.ifc)} ${t.type} ${c.bold(t.address)}   ${c.gray('packets in/out')} ${t.rxPackets ?? '-'} / ${t.txPackets ?? '-'}${t.rxPackets === 0 ? c.yellow('   nothing received yet - check the firewall lets GRE in') : ''}`);
+    else console.log(`  ${c.gray('No tunnel on this box yet.')}`);
+    if (p.route?.mode !== 'protected') { console.log(''); for (const l of X4B_STEPS(a.direct, lo, hi)) console.log('  ' + l); }
+}
+
 async function printStatus() {
     const n = ops.nodeInfo();
     console.log(title(`${n.name || 'Rumbleverse server'}`));
-    console.log(`  ${EDITION[n.edition] || c.gray(n.edition || '-')}  ${c.gray('·')}  ${n.region || '-'}  ${c.gray('·')}  ${n.publicIp || '-'}  ${c.gray('·')}  ${c.gray(n.nodeId || 'not registered')}`);
+    console.log(`  ${EDITION[n.edition] || c.gray(n.edition || '-')}  ${c.gray('·')}  ${n.region || '-'}  ${c.gray('·')}  ${c.gray(n.nodeId || 'not registered')}`);
+    try { await printAddressesShort(); } catch (e) { console.log('  ' + fail(`Addresses: ${e.message}`)); }
     let supText;
     try {
         const sup = await ops.control('state');
@@ -204,6 +301,8 @@ export async function runCommand(args) {
     switch (cmd0) {
         case 'status': return printStatus();
         case 'node': needSetup(); return printNode();
+        case 'ip': case 'ips': case 'address': case 'addresses': return printAddresses();
+        case 'protect': case 'protection': case 'ddos': needSetup(); return protectCommand(args.slice(1));
         case 'mode':
             needSetup();
             if (!['on', 'off'].includes(b)) throw new Error('usage: rv mode <mode> on|off');
@@ -261,7 +360,7 @@ function colorLog(text) {
 const MENU = [
     ['Servers', [['1', 'Refresh status'], ['2', 'Switch a mode on / off'], ['3', 'Restart a mode'], ['4', 'Stop or start a mode'], ['6', 'Restart all modes'], ['8', 'Stop / start all servers']]],
     ['Settings', [['5', 'Change mode settings'], ['b', 'Zero Wait (no waiting)'], ['c', 'Ports & servers'], ['d', 'Custom matches'], ['e', 'Team modes share a server']]],
-    ['This box', [['7', 'Server kit: update / roll back'], ['9', 'Show a log'], ['a', 'Admin panel: owner sign-in'], ['f', 'Leave the server list'], ['0', 'Quit']]],
+    ['This box', [['7', 'Server kit: update / roll back'], ['i', 'Addresses (IPv4 / IPv6)'], ['p', 'DDoS protection (X4B)'], ['9', 'Show a log'], ['a', 'Admin panel: owner sign-in'], ['f', 'Leave the server list'], ['0', 'Quit']]],
 ];
 function printMenu() {
     const cols = process.stdout.columns || 80;
@@ -352,6 +451,18 @@ export async function menu() {
                     if (!['stop', 'start', 'restart'].includes(w)) return nothing();
                     if (w !== 'start' && !await confirm(`${w} ALL game servers?`)) return nothing();
                     await ops.control(w); term(`${w} all servers (supervisor)`); return say(ok(`Supervisor ${w} done.`));
+                }
+                case 'i': return printAddresses();
+                case 'p': {
+                    await protectCommand([]);
+                    const w = (await ask(`${c.cyan('x')} switch on with X4B   ${c.cyan('o')} switch off (direct)   ${c.gray('empty = back')}: `)).toLowerCase();
+                    if (w === 'x') {
+                        const ip = await ask('Protected IP from X4B: '); if (!ip) return nothing();
+                        const now = await confirm('Switch now? Matches in progress end (otherwise it waits until the servers are empty).');
+                        return protectCommand(['x4b', ip, ...(now ? ['--now'] : [])]);
+                    }
+                    if (w === 'o') { const now = await confirm('Switch now? Matches in progress end.'); return protectCommand(['off', ...(now ? ['--now'] : [])]); }
+                    return nothing();
                 }
                 case '9': {
                     const which = (await ask(`Which log? (supervisor, setup, ${MODES.map(m => m.key).join(', ')}) [supervisor]: `)) || 'supervisor';

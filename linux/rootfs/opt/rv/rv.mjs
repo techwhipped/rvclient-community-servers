@@ -10,10 +10,11 @@
 import net from 'node:net';
 import { rmSync, chmodSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { ensureDirs, isConfigured, readState, updateState, MODES, setKitWarmSpare, applyPortOverrideFromEnv, protectSecrets } from './lib.mjs';
+import { ensureDirs, isConfigured, readState, updateState, MODES, setKitWarmSpare, applyPortOverrideFromEnv, protectSecrets, readJson, INSTANCES } from './lib.mjs';
 import { runSetup, optionsFromEnv, detectPublicIp, REGIONS } from './setup.mjs';
 import { createManager } from './manager.mjs';
-import { CONTROL_SOCK, applySettingDefaults, admin, control } from './ops.mjs';
+import { CONTROL_SOCK, applySettingDefaults, admin, control, syncProtectLock } from './ops.mjs';
+import os from 'node:os';
 import { runCommand, menu, HELP } from './cli.mjs';
 import { fail } from './tui.mjs';
 import { startKitAutoUpdate } from './kit-update.mjs';
@@ -63,6 +64,19 @@ async function run() {
     // Zero Wait: one method for the whole server, chosen by the owner (zerowait.mjs). "pairs" is the
     // old one-port method (pairs.mjs), "spare" is the server kit's warm spare (warmspare.mjs).
     let pairs = null;           // the pair controller while the pairs method runs
+    // DDoS protection (12-03): with the game route on the box's own tunnel, the servers listen on the tunnel's
+    // address - wait for it (the host's tunnel script may still be starting at boot), at most 2 minutes.
+    async function waitForTunnel() {
+        const route = readJson(INSTANCES, {})?.node?.gameRoute;
+        if (route?.mode !== 'protected' || !route.listen) return;
+        const has = () => Object.values(os.networkInterfaces()).flat().some(a => a?.address === route.listen);
+        for (let n = 0; n < 60 && !has(); n++) {
+            if (n === 0) log(`[protect] waiting for the tunnel address ${route.listen} (${route.provider || 'protection'}) before starting the servers`);
+            await new Promise(r => setTimeout(r, 2000));
+        }
+        log(has() ? `[protect] tunnel address ${route.listen} is up - players use ${route.ip}`
+            : `[protect] ${route.listen} is NOT on this box - the servers cannot take players until the tunnel is up (rvmodes x4b-tunnel status), or switch back: rv protect off`);
+    }
     let switchTimer = null;     // asked for spares: switch when the kit brings them
     let watchTimer = null;      // the requested method changed
     let pendingSince = 0;
@@ -135,6 +149,7 @@ async function run() {
         protectSecrets();   // the kit / setup may have just written ds-instances.json and the Config inis
         const ports = applyPortOverrideFromEnv(msg => log(`[ports] ${msg}`));
         if (ports) log(`[ports] ${ports.servers.map(x => `${x.id} ${x.port}${x.sparePort !== undefined ? ` (spare ${x.sparePort})` : ''}`).join(', ')}`);
+        await waitForTunnel();
         const p = zeroWaitPlan();
         seedTransition(p.kind);
         reportPlan(p);
@@ -291,6 +306,11 @@ async function run() {
 
     startControlSocket(manager, setupJob, hooks);
     startKitAutoUpdate(log);
+    // Game traffic only through the tunnel (rv_protect): applied once the servers run, then kept in step with the
+    // route every minute (a switch waits for empty servers; the rules do not survive a reboot).
+    let lockWas = '';
+    const syncLock = async () => { try { const r = await syncProtectLock(); if (r !== lockWas) { if (r !== 'off' || lockWas) log(`[protect] direct game traffic lock: ${r}`); lockWas = r; } } catch { /* supervisor not up */ } };
+    setTimeout(syncLock, 30000); setInterval(syncLock, 60000).unref?.();
     if (webUiEnabled) {
         const { startWebUi } = await import('./webui/server.mjs');
         const { hasOwner, upgradedFromSinglePassword } = await import('./webui/auth.mjs');
