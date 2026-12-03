@@ -55,6 +55,10 @@ function permFor(method, path) {
     if (/^\/api\/instances\/[^/]+\/(start|stop|restart)$/.test(path) || path === '/api/restart-all' || /^\/api\/supervisor\//.test(path)) return 'servers.restart';
     if (path === '/api/modes' || path === '/api/pairs' || path === '/api/zerowait') return 'servers.mode';
     if (method === 'GET' && path === '/api/ports') return 'servers.view';
+    if (method === 'GET' && (path === '/api/custom' || path === '/api/flex')) return 'servers.view';
+    if (method === 'POST' && (path === '/api/custom' || path === '/api/flex')) return 'servers.settings';
+    if (method === 'POST' && path === '/api/custom/end') return 'servers.restart';
+    if (path === '/api/leave') return 'team';   // owner only: removes this box from the server list
     if (method === 'POST' && path === '/api/ports') return 'servers.settings';
     if (method === 'POST' && /^\/api\/settings\//.test(path)) return 'servers.settings';
     if (path === '/api/node/update' || path === '/api/node/rollback') return 'servers.update';
@@ -170,6 +174,36 @@ export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080
                 const { mode, on } = await readBody(req);
                 did(`Zero Wait ${on === true ? 'on' : 'off'}`, String(mode));
                 return send(200, { success: true, message: ops.setPair(mode, on === true) });
+            }
+            // Custom matches and "team modes share one server" (12-03): the server kit's supervisor does the work, exactly
+            // as for Windows RV Modes' Custom matches window and its flex switch - this passes them through.
+            if (route === 'GET /api/custom') return send(200, await ops.admin('/custom'));
+            if (route === 'POST /api/custom') {
+                const b = await readBody(req);
+                const body = { count: b.count === 'auto' ? null : Number(b.count), hidden: b.hidden === true,
+                    allow: Array.isArray(b.allow) ? b.allow.map(String) : [] };
+                const r = await ops.admin('/custom', 'POST', body);
+                did('custom matches', '', `${body.count === null ? 'backend default' : body.count} server(s)${body.hidden ? ', hidden, ' + body.allow.length + ' allowed' : ''}`);
+                return send(200, { success: true, message: `Custom matches saved - ${r.count} server(s)${r.hidden ? ', hidden from the public list' : ''}.` });
+            }
+            if (route === 'POST /api/custom/end') {
+                const { instance } = await readBody(req);
+                const r = await ops.admin('/custom/end', 'POST', { instance: String(instance || '') });
+                did('end custom match', String(instance || ''));
+                return send(200, { success: true, message: r.ended?.length ? `Ended the custom match on ${r.ended.join(', ')}` : 'No custom match was running there.' });
+            }
+            if (route === 'GET /api/flex') return send(200, await ops.admin('/flex'));
+            if (route === 'POST /api/flex') {
+                const { on } = await readBody(req);
+                const r = await ops.admin('/flex', 'POST', { on: on === true });
+                did('team modes share one server', on ? 'on' : 'off');
+                return send(200, { success: true, message: r.message || `Team modes share one server: ${on ? 'on' : 'off'}` });
+            }
+            if (route === 'POST /api/leave') {
+                // rv leave on the page (12-03): remove this box from the rVclient server list and stop its game servers.
+                const message = await ops.leave();
+                did('left the server list', readState().leftNode || '');
+                return send(200, { success: true, message });
             }
             if (route === 'GET /api/ports') return send(200, ops.portsInfo());
             if (route === 'POST /api/ports') {

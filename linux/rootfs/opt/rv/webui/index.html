@@ -1579,7 +1579,7 @@ function serversView() {
   const n = cache.nodes[0];
   boxOpenDefault = true;
   const acts = `${can('servers.update') && behind(n) ? `<button class="btn primary" id="updatebox">${ic('play')} Put on ${esc(cache.serverRelease)}</button>` : ''}
-    ${can('servers.settings') ? `<button class="btn" id="portsbtn">${ic('gear')} Ports &amp; servers</button>` : ''}
+    ${can('servers.settings') ? `<button class="btn" id="portsbtn">${ic('gear')} Ports &amp; servers</button><button class="btn" id="custombtn">${ic('users')} Custom matches</button><button class="btn" id="flexbtn">${ic('pad')} Team modes</button>` : ''}
     ${can('servers.restart') ? (st.supervisor?.state === 'stopped' ? `<button class="btn primary" data-sup="start">${ic('play')} Start all servers</button>`
       : `<button class="btn" id="restartallboxes">${ic('restart')} Restart all</button><button class="btn danger" data-sup="stop">${ic('power')} Stop all</button>`) : ''}`;
   return `${pageHead('Servers', 'This server box, its game servers and controls.', acts)}
@@ -1587,7 +1587,10 @@ function serversView() {
     ${zeroWaitCard()}
     <div class="card"><div class="card-h"><div class="grow"><h2>Server box</h2><p>${esc(n.name)}${st.supError ? ` - <span class="off-t">${esc(st.supError)}</span>` : ''}</p></div>
       <div class="acts"><span class="badge accent">${ic('tag')} Newest server kit ${esc(cache.serverRelease || '-')}</span></div></div>
-      <div class="card-b"><div class="boxes">${boxCard(n)}</div></div></div>`;
+      <div class="card-b"><div class="boxes">${boxCard(n)}</div></div></div>
+    ${me?.role === 'owner' && n.id !== 'this-box' ? `<div class="card"><div class="card-h"><div class="grow"><h2>Leave the server list</h2>
+      <p>Removes this box from the rVclient server list (do this before deleting the machine) and stops its game servers. Setting it up again needs a new registration.</p></div>
+      <div class="acts"><button class="btn danger" id="leavebtn">${ic('trash')} Leave the server list</button></div></div></div>` : ''}`;
 }
 
 // ---- actions (the panel's buttons: data-act / data-mode / data-srvset / menus / pagers) ---------------------
@@ -1597,6 +1600,16 @@ function bind(root) {
   root.querySelectorAll('[data-pair]').forEach(b => b.onclick = () => setPair(b.dataset.pair, b.dataset.on === '1'));
   const pb = root.querySelector('#portsbtn');
   if (pb) pb.onclick = () => portsDialog();
+  const cb = root.querySelector('#custombtn');
+  if (cb) cb.onclick = () => customDialog();
+  const lb = root.querySelector('#leavebtn');
+  if (lb) lb.onclick = async () => {
+    const id = cache.nodes[0].id;
+    if (await typeToConfirm({ title: 'Leave the rVclient server list?', message: 'This box is removed from the server list and its game servers stop. It cannot be undone from here.', word: id, confirm: 'Leave', what: 'the node id' }))
+      done(post('/api/leave', {}), 'Left the server list');
+  };
+  const fb = root.querySelector('#flexbtn');
+  if (fb) fb.onclick = () => flexDialog();
   const zw = root.querySelector('#zwmethod');
   if (zw) zw.onchange = () => setZeroWaitMethod(zw.value);
   root.querySelectorAll('[data-srvset]').forEach(b => b.onclick = () => settingsDialog(b.dataset.inst));
@@ -1696,6 +1709,54 @@ async function portsDialog() {
   });
   document.addEventListener('keydown', key);
   document.body.appendChild(back);
+}
+// Custom matches (12-03, Windows RV Modes' Custom matches window): how many custom-match servers this box runs, whether its
+// custom server is hidden from the public list (then only the named accounts start matches), and the live ones with End match.
+async function customDialog() {
+  let r; try { r = await get('/api/custom'); } catch (e) { return toast(e.message, true); }
+  const live = (r.live || []).map(m => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+      <span class="small"><b class="mono">${esc(m.instance)}</b> · code <span class="mono">${esc(m.code || '-')}</span> · ${esc(m.mode || '')} · ${Number(m.players) || 0} player${Number(m.players) === 1 ? '' : 's'} · ${m.started ? 'in its match' : 'waiting for players'}${m.host ? ` · by ${esc(m.host)}` : ''}</span>
+      ${can('servers.restart') ? `<button class="btn sm danger" data-end="${esc(m.instance)}">End match</button>` : ''}</div>`).join('');
+  const sel = r.configured === null ? 'auto' : String(r.count);
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="cmt">
+    <div class="m-head"><div class="m-ic">${ic('users')}</div><div class="grow"><h3 id="cmt">Custom matches - ${esc(cache.nodes[0].name)}</h3>
+      <p>Players create a custom match with a 6-digit invite code (launcher Custom Match, or the game's Social &gt; Create) and their friends join with that code. Each custom-match server is a whole extra game server: it starts only with about 3.5 GB of RAM free.</p></div></div>
+    <div class="notes" style="max-height:56vh">
+      <label class="field"><span>Custom-match servers on this box</span><select id="cm-count" style="width:240px">
+        <option value="auto"${sel === 'auto' ? ' selected' : ''}>Backend default (${Number(r.backendDefault) || 0})</option>
+        ${[0, 1, 2, 3, 4].map(n => `<option value="${n}"${sel === String(n) ? ' selected' : ''}>${n === 0 ? 'Off' : n}</option>`).join('')}</select></label>
+      <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="cm-hidden" ${r.hidden ? 'checked' : ''}> Hide it from the public list - only the accounts below can start matches on it</label>
+      <label class="field" style="margin-top:10px"><span>Accounts that can start matches while hidden (rVclient account names, one per line)</span><textarea id="cm-allow" rows="4" style="height:auto;padding:8px 11px">${esc((r.allow || []).join('\n'))}</textarea></label>
+      <p class="small dim">Anyone can still JOIN a match there with its invite code - share it with your players.</p>
+      <h4 style="margin:16px 0 4px">Running now</h4>${live || '<p class="small dim">No custom match is running on this box.</p>'}</div>
+    <div class="modal-acts"><button class="btn ghost" data-x>Close</button>${can('servers.settings') ? '<button class="btn primary" data-ok>Save</button>' : ''}</div></div>`;
+  const close = () => { back.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  back.querySelector('[data-x]').onclick = close;
+  back.querySelectorAll('[data-end]').forEach(b => b.onclick = async () => {
+    if (!await dialog({ title: `End the custom match on ${b.dataset.end}?`, message: 'Its players are sent back to the menu.', confirm: 'End match', danger: true, icon: 'power' })) return;
+    try { const res = await post('/api/custom/end', { instance: b.dataset.end }); toast(res.message); close(); customDialog(); } catch (e) { toast(e.message, true); }
+  });
+  const ok = back.querySelector('[data-ok]');
+  if (ok) ok.onclick = async () => {
+    const allow = back.querySelector('#cm-allow').value.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
+    try { const res = await post('/api/custom', { count: back.querySelector('#cm-count').value, hidden: back.querySelector('#cm-hidden').checked, allow }); close(); toast(res.message); refresh(true); }
+    catch (e) { toast(e.message, true); }
+  };
+  document.addEventListener('keydown', key);
+  document.body.appendChild(back);
+}
+// Team modes share one server (12-03, RV Modes' flex switch): Duos, Trios and Squads run on one server that takes whichever
+// team size the next match needs - fewer servers for a quiet box. Applies once the box's servers are empty.
+async function flexDialog() {
+  let r; try { r = await get('/api/flex'); } catch (e) { return toast(e.message, true); }
+  const on = !!r.on;
+  const msg = `Duos, Trios and Squads then run on one server (${esc(r.server || 'the Duos server')}) that takes whichever team size the next match needs - fewer servers and less RAM on a quiet box. It is ${on ? 'ON' : 'OFF'} now${r.configured === null ? ` (backend default: ${r.backendDefault ? 'on' : 'off'})` : ''}. The change applies once this box's servers are empty.`;
+  if (await dialog({ title: `Team modes share one server: switch ${on ? 'off' : 'on'}?`, message: msg, confirm: on ? 'Switch off' : 'Switch on', icon: 'pad' }))
+    done(post('/api/flex', { on: !on }), `Team modes share one server: ${on ? 'off' : 'on'}`);
 }
 // A server's settings, in the panel's settings dialog.
 async function settingsDialog(instance) {

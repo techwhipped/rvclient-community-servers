@@ -155,13 +155,14 @@ const EDITABLE_SECTIONS = ['Game Settings', 'Player Settings'];
 const LOCKED = new Set(['Game Settings/GameMode', 'Game Settings/RequireMatchmadeJoin']);   // written by setup
 
 // ---- supervisor admin API (127.0.0.1, token from ds-instances.json) ----
-export async function admin(path, method = 'GET') {
+export async function admin(path, method = 'GET', body = undefined) {
     const cfg = readJson(INSTANCES);
     if (!cfg) throw new Error('The server is not set up yet.');
     let r;
     try {
         r = await fetch(`http://127.0.0.1:${cfg.adminPort || 9988}${path}`, {
-            method, headers: { 'x-admin-token': cfg.adminToken || '' }, signal: AbortSignal.timeout(path.startsWith('/node') ? 20000 : 8000),
+            method, headers: { 'x-admin-token': cfg.adminToken || '', ...(body ? { 'content-type': 'application/json' } : {}) },
+            body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(path.startsWith('/node') ? 20000 : 8000),
         });
     } catch { throw new Error('The supervisor is not running.'); }
     const j = await r.json().catch(() => ({}));
