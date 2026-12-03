@@ -1260,6 +1260,8 @@ async function typeToConfirm({ title, message, word, confirm = 'Confirm', what =
   return true;
 }
 function sweatBar(n) { return ''; }   // box panel: sweat lobbies are set in the rVclient admin panel
+const auditSel = new Set();   // audit log: the rows picked for removal (today's panel)
+const HOWTO_PAGE = {};   // box panel: the How to guides are for the main panel's pages (Tickets, Players...)
 async function auditRemove() { toast('Removing audit entries is done in the rVclient admin panel - this box keeps its full log.', true); }
 
 // ---- API ------------------------------------------------------------------------------------------
