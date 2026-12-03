@@ -220,14 +220,16 @@ async function register(opts, log) {
 }
 
 async function installKit(backend, nodeId, nodeKey, log) {
-    const { manifest: m } = await postJson(backend, '/nodes/update/manifest', { nodeId, key: nodeKey });
+    const auth = { nodeId, key: nodeKey, updateTarget: 'linux-x64-wine' };
+    const { manifest: m } = await postJson(backend, '/nodes/update/manifest', auth);
     if (!m?.version || !m.package || !m.sha256 || !Array.isArray(m.files)) throw new Error('The backend returned an incomplete server kit manifest.');
+    if (m.target !== undefined && m.target !== auth.updateTarget) throw new Error(`Server kit targets ${m.target}; this installation needs ${auth.updateTarget}.`);
     if (kitVersion() === m.version) { log(`Already on server kit ${m.version}.`); return m.version; }
     log(`Downloading server kit ${m.version} (${Math.round((m.size || 0) / 1048576)} MB) through the backend. This can be slow; it is checked afterwards.`);
     const zip = join(DATA, m.package.replace(/[^A-Za-z0-9._-]/g, '_'));
     const res = await fetch(backend.replace(/\/$/, '') + '/nodes/update/package', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ nodeId, key: nodeKey, version: m.version }), signal: AbortSignal.timeout(3 * 3600 * 1000),
+        body: JSON.stringify({ ...auth, version: m.version }), signal: AbortSignal.timeout(3 * 3600 * 1000),
     });
     if (!res.ok) throw new Error(`Kit download failed: HTTP ${res.status}`);
     let got = 0, lastPct = -10;

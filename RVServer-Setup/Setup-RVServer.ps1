@@ -257,7 +257,7 @@ if ($state.nodeId -and $state.nodeKey -and -not $Unattended -and -not $KitDir -a
     Info "Folder: $Server"
     Info ("Edition: $Edition    Server kit: " + $(if ($HaveKit) { $HaveKit } else { 'unknown (an older install)' }))
     $newest = ''; $gone = $false
-    try { $newest = "$((PostJson '/nodes/update/manifest' @{ nodeId = $state.nodeId; key = $state.nodeKey }).manifest.version)" }
+    try { $newest = "$((PostJson '/nodes/update/manifest' @{ nodeId = $state.nodeId; key = $state.nodeKey; updateTarget = 'windows-x64' }).manifest.version)" }
     catch { if ("$_" -match 'Unknown node|bad key') { $gone = $true } else { Warn "Could not ask our backend for the newest server kit: $_" } }
     if ($gone) { Info 'This server is no longer registered with us - the full setup below registers it again.' }
     elseif ($newest -and $HaveKit -eq $newest) {
@@ -400,18 +400,20 @@ Info ("Node.js " + (& node --version))
 
 # ---- server kit (step 4, and the quick update) ----------------------------------------------
 function Install-Kit {
-# -KitDir <folder with manifest.json + the kit zip>: install the kit from there instead of
+# -KitDir <folder with the Windows or legacy manifest + zip>: install the kit from there instead of
 # downloading it (testing before kits are served, or an offline box). Hashes are still checked.
 if ($KitDir) {
     Step "Server kit (from $KitDir)"
-    $mf = Join-Path $KitDir 'manifest.json'
-    if (-not (Test-Path $mf)) { Fail "No manifest.json in $KitDir" }
+    $mf = Join-Path $KitDir 'manifest.windows-x64.json'
+    if (-not (Test-Path -LiteralPath $mf)) { $mf = Join-Path $KitDir 'manifest.json' }
+    if (-not (Test-Path -LiteralPath $mf)) { Fail "No Windows or legacy manifest in $KitDir" }
     $m = Get-Content $mf -Raw | ConvertFrom-Json
 } else {
     Step 'Server kit (through our backend)'
-    try { $m = (PostJson '/nodes/update/manifest' @{ nodeId = $NodeId; key = $NodeKey }).manifest }
+    try { $m = (PostJson '/nodes/update/manifest' @{ nodeId = $NodeId; key = $NodeKey; updateTarget = 'windows-x64' }).manifest }
     catch { Fail "Could not get the server kit: $_  (not served by this backend yet? use -KitDir <folder with manifest.json + zip>)" }
 }
+if ($null -ne $m.PSObject.Properties['target'] -and $m.target -cne 'windows-x64') { Fail "This kit targets $($m.target). Windows setup needs windows-x64." }
 $have = ''
 if (Test-Path (Join-Path $Server 'rv-server.version')) { $have = (Get-Content (Join-Path $Server 'rv-server.version') -Raw).Trim() }
 if ($have -eq $m.version) { Info "Already on server kit $have" } else {
@@ -421,7 +423,7 @@ if ($have -eq $m.version) { Info "Already on server kit $have" } else {
         if (-not (Test-Path $zip)) { Fail "Kit zip $($m.package) is not in $KitDir" }
     } else {
         $zip = Join-Path $InstallDir $m.package
-        $json = @{ nodeId = $NodeId; key = $NodeKey; version = $m.version } | ConvertTo-Json -Compress
+        $json = @{ nodeId = $NodeId; key = $NodeKey; version = $m.version; updateTarget = 'windows-x64' } | ConvertTo-Json -Compress
         try { Invoke-WebRequest -Method Post -Uri ($Backend.TrimEnd('/') + '/nodes/update/package') -ContentType 'application/json' -Body $json -OutFile $zip -UseBasicParsing -TimeoutSec 3600 }
         catch { if ($BackendFallback -and (NoAnswer $_)) { Invoke-WebRequest -Method Post -Uri ($BackendFallback + '/nodes/update/package') -ContentType 'application/json' -Body $json -OutFile $zip -UseBasicParsing -TimeoutSec 3600 } else { throw } }
     }
