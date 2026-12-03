@@ -19,6 +19,7 @@ export const HELP = colorHelp(`Rumbleverse server - terminal admin
 
   rv menu                              interactive menu
   rv status                            modes, players, memory, supervisor
+  rv watch [seconds]                   the status, refreshing itself (every 5 s) until a key is pressed
   rv node                              your server as the backend sees it (review status, versions)
   rv ip                                addresses: the one players join, IPv4 / IPv6, private network
   rv protect [x4b <protected IP> | off [--now]]
@@ -337,6 +338,7 @@ export async function runCommand(args) {
             return console.log(ok(`Supervisor ${a} done.`));
         case 'leave': needSetup(); term('leave the server list'); return console.log(ok(await ops.leave()));
         case 'logs': return console.log(colorLog(ops.tail(ops.logFile(a || 'supervisor'), Number(b) || 100)) || c.gray('(empty)'));
+        case 'watch': case 'live': needSetup(); return watch(a);
         case 'help': case '--help': case '-h': return console.log(HELP);
         default: throw new Error(`Unknown command "${cmd0}". Type: rv help`);
     }
@@ -378,6 +380,32 @@ function printMenu() {
     }
 }
 
+// ---- auto refresh (12-03) ----
+// The screen is drawn into a buffer first and written at once (no blank flash while the status is read).
+const REFRESH_SEC = (() => { const v = Number(process.env.RV_REFRESH ?? 5); return Number.isFinite(v) && v >= 0 ? v : 5; })();
+async function render(parts) {
+    const lines = [], log = console.log;
+    console.log = (...a) => lines.push(a.join(' '));
+    try { for (const f of parts) { try { await f(); } catch (e) { lines.push('\n  ' + fail(e.message)); } } }
+    finally { console.log = log; }
+    return lines.join('\n');
+}
+const stamp = sec => c.gray(`  Updated ${new Date().toLocaleTimeString()}${sec ? ` - refreshes every ${sec} s` : ''}`);
+const paint = text => process.stdout.write((process.stdout.isTTY ? '\x1b[H\x1b[2J\x1b[3J' : '') + text + '\n');
+
+// rv watch [seconds]: the status, live, until a key is pressed.
+export async function watch(sec = REFRESH_SEC || 5) {
+    sec = Math.max(1, Number(sec) || 5);
+    const tty = process.stdin.isTTY;
+    let stop = false;
+    if (tty) { process.stdin.setRawMode(true); process.stdin.resume(); process.stdin.once('data', () => { stop = true; }); }
+    while (!stop) {
+        paint(await render([printStatus]) + '\n\n' + stamp(sec) + c.gray(tty ? ' - press any key to stop' : ''));
+        for (let t = 0; t < sec * 10 && !stop; t++) await new Promise(r => setTimeout(r, 100));
+    }
+    if (tty) { process.stdin.setRawMode(false); process.stdin.pause(); }
+}
+
 export async function menu() {
     if (!process.stdin.isTTY) throw new Error('The menu needs a terminal: podman exec -it <container> rv menu');
     const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -393,10 +421,17 @@ export async function menu() {
     };
     const safely = async fn => { try { await fn(); } catch (e) { console.log('\n  ' + fail(e.message)); } };
     for (;;) {
-        clear();
-        await safely(printStatus);
-        printMenu();
-        const choice = (await ask(`${c.bold('Choice')}: `)).toLowerCase();
+        // The main screen refreshes itself while nothing has been typed at the Choice prompt.
+        const screen = async () => (await render([printStatus, printMenu])) + '\n' + stamp(REFRESH_SEC) + '\n';
+        paint(await screen());
+        let drawing = false;
+        const timer = REFRESH_SEC > 0 ? setInterval(async () => {
+            if (drawing || rl.line !== '') return;
+            drawing = true;
+            try { const t = await screen(); if (rl.line === '') { paint(t); rl.prompt(); } } finally { drawing = false; }
+        }, REFRESH_SEC * 1000) : null;
+        let choice;
+        try { choice = (await ask(`${c.bold('Choice')}: `)).toLowerCase(); } finally { clearInterval(timer); }
         if (choice === '0' || choice === 'q') break;
         if (choice === '1' || choice === '') continue;
         console.log('');
