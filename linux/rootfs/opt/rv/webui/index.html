@@ -1246,6 +1246,21 @@ function renderAudit() {
   }
 }
 const skeletonRows = () => `<div class="card-b">${'<div class="sk" style="height:36px;margin:8px 0"></div>'.repeat(4)}</div>`;
+const SKILL_NAMES = { sweat: 'Sweat lobby', casual: 'Casual lobby' };
+function skillTierCell(n, s) {
+  if (n.owner === 'private' || s.custom) return '';
+  return SKILL_NAMES[s.skill] ? `<span class="sub"><span class="badge ${s.skill === 'sweat' ? 'warn' : 'ok'}">${SKILL_NAMES[s.skill]}</span></span>` : '';
+}
+async function typeToConfirm({ title, message, word, confirm = 'Confirm', what = 'the name' }) {
+  const want = String(word || '').trim();
+  const typed = await dialog({ title, message, danger: true, icon: 'trash', confirm,
+    input: { label: `Type ${what} to confirm: ${want}`, placeholder: want, hint: 'This makes sure it is the right one.' } });
+  if (typed === null) return false;
+  if (typed.trim().toLowerCase() !== want.toLowerCase()) { toast(`That did not match "${want}" - nothing was changed`, true); return false; }
+  return true;
+}
+function sweatBar(n) { return ''; }   // box panel: sweat lobbies are set in the rVclient admin panel
+async function auditRemove() { toast('Removing audit entries is done in the rVclient admin panel - this box keeps its full log.', true); }
 
 // ---- API ------------------------------------------------------------------------------------------
 async function api(path, opts = {}) {
