@@ -15,6 +15,7 @@ import { runSetup, optionsFromEnv, detectPublicIp, REGIONS } from './setup.mjs';
 import { createManager } from './manager.mjs';
 import { CONTROL_SOCK, applySettingDefaults, admin, control } from './ops.mjs';
 import { runCommand, menu, HELP } from './cli.mjs';
+import { fail } from './tui.mjs';
 import { startKitAutoUpdate } from './kit-update.mjs';
 import { startImageAutoUpdate, playersNow } from './image-update.mjs';
 import { prepareModes, releaseModes, createPairs, restartActive, pairsCli } from './pairs.mjs';
@@ -383,6 +384,6 @@ try {
     else if (cmd === 'help' || cmd === '--help') console.log(HELP);
     else await runCommand(process.argv.slice(2));
 } catch (e) {
-    console.error(`Error: ${e.message}`);
+    console.error(fail(`Error: ${e.message}`));
     process.exit(1);
 }

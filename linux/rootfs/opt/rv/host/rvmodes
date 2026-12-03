@@ -19,6 +19,8 @@ fi
 # Who and from where - written into the admin panel's audit log next to each change.
 FROM="${SSH_CLIENT%% *}"; [ -n "$FROM" ] || FROM="this machine"
 ENV_ARGS=(-e "RV_TERMINAL_USER=${SUDO_USER:-${USER:-terminal}}" -e "RV_TERMINAL_FROM=$FROM")
+# Colours (12-03): on in a real terminal; NO_COLOR=1 rvmodes ... turns them off, RV_ASCII=1 uses plain symbols.
+for v in NO_COLOR RV_ASCII FORCE_COLOR; do [ -n "${!v+x}" ] && ENV_ARGS+=(-e "$v=${!v}"); done
 
 CMD=("$@"); [ $# -gt 0 ] || CMD=(menu)
 run() {   # run <engine...>: the container's rv (the menu when no command was given)
