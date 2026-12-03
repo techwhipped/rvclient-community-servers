@@ -6,14 +6,22 @@ Host your own Rumbleverse server with rVclient, on **Windows** or **Linux**.
 |---|---|---|
 | Who plays on it | You + your friends | Everyone in your region |
 | Where it runs | Your own PC (or a server) | A VPS or dedicated server |
-| How people join | Friends see it in their launcher (Tailscale or Radmin VPN on Windows) | Public matchmaking (after the rVclient admins approve it), tagged **Community** in the launcher |
+| How people join | Friends see it in their launcher (Tailscale or Radmin VPN on Windows) | Public matchmaking (after we approve it), tagged **Community** in the launcher |
+
+## Get started
+- **Windows:** download **`RVServer-Setup.zip`** from the [latest release](../../releases/latest), extract it anywhere, read `README.txt` inside, then double-click `Setup-RVServer.bat`. The same files are in the [`RVServer-Setup`](RVServer-Setup) folder of this repo.
+- **Linux:** one command - see [Linux](#linux) below.
+
+Using an AI agent (Claude Code, Codex, Cursor...)? Give it [`AI-AGENT-SETUP.md`](AI-AGENT-SETUP.md) - it checks your machine and walks you through setup.
+
+On a home internet connection setup always makes a **private** server - public community servers need a VPS or dedicated server.
 
 ## Good to know
-
-- You need **your own copy of Rumbleverse** (the game files). This project never provides game files.
-- Players need the **rVclient launcher 1.7.49 or newer**.
-- Each game mode is its own server and needs about **4 GB of RAM**.
-- Server updates arrive by themselves through the rVclient backend.
+- You need **your own copy of Rumbleverse** - we never provide game files.
+- You need the **rVclient launcher 1.7.48 or newer** to host; players need **1.7.82 or newer** to join during an attack.
+- Your game is never changed - it keeps starting from the launcher, even while your server runs.
+- Updates come by themselves; to remove a server, run `Uninstall-RVServer.bat` on Windows (or Remove in the launcher for a private server), or `rvmodes leave` on Linux.
+- **Community servers:** open UDP **7777-7781** and **7877-7881** (warm spares) in your provider's firewall or router. Plan about **4 GB RAM per Battle Royale mode** on Windows (two servers each, about 2 GB per server with memory saving); on Linux each server needs about **2.7 GB** and a little CPU even when idle.
 
 **Contents:** [Windows](#windows) · [Linux](#linux) · [Managing the server](#managing-the-server-on-linux) ·
 [Memory sharing](#memory-sharing-between-modes-ksm) · [Ports](#ports) · [Removing a server](#removing-a-server) · [Problems](#problems)
@@ -242,47 +250,56 @@ sudo journalctl -u rvserver | grep -A2 "admin password"  # the admin password
 
 ### Web admin page
 
-Open `http://YOUR-SERVER-IP:8080`. It has the same controls as the Windows rV Modes app:
+The same admin page as the rVclient team's, in a version for your own server:
 
-- your server as the rVclient backend sees it: review status, server kit version, update and roll back
-- each mode: on/off, state, players, uptime, memory, restart, stop, start
-- per-mode settings: bots per match, barge countdown, empty-match restart, starting stats, and the same
-  switches as the Windows rV Modes app: the better bots (hunting and fighting, hunt range, dodge chance,
-  climbing), removing invisible players (and its grace time), removing players with no clothing; also the
-  held item fix and the rest of the bots' switches (water guard, rescue, loot errands, cannon aim,
-  springboards, log lines)
-- restart all modes, stop or start all servers
+- dashboard: your server as the rVclient backend sees it (review status, kit version, update / roll back),
+  each mode with its state, players, uptime and memory, restart / stop / start
+- per-mode settings - the server kit's own list with defaults, plus the other Server.dll switches
+- **Ports & servers** (more servers per mode, each server's port), **Custom matches** (stop / start each
+  custom-match server), **Team modes share one server**, Zero Wait (warm spares)
+- **Addresses & DDoS protection**: the address players join (marked IN USE), IPv4 / IPv6, private network,
+  and your own X4B protection (see below)
+- team: a user name and password per person, roles, and an audit log of who changed what
 - logs
 
-The page uses plain HTTP and is protected by your password. On a public server, allow port 8080 only from
-your own address, or run it with `-e RV_WEBUI_BIND=127.0.0.1` and open it through an SSH tunnel:
-`ssh -L 8080:127.0.0.1:8080 root@YOUR-SERVER-IP`, then visit `http://127.0.0.1:8080`.
+The page listens **only inside your server** (127.0.0.1:8080) so nobody on the internet can reach it. Open it
+through an SSH tunnel from your own computer:
 
-Forgot the password: `sudo podman exec rvserver rv reset-password`
+```sh
+ssh -L 8080:127.0.0.1:8080 root@YOUR-SERVER-IP
+```
+
+then visit `http://localhost:8080` (keep the SSH window open). First sign-in: `rvmodes owner-password` on the
+server gives a one-time password; you then choose your own user name and password.
+Locked out: `rvmodes reset-owner`.
 
 ### Terminal menu (over SSH)
 
-Everything the web page does, in the terminal:
+Type **`rvmodes`** on the server: a coloured menu with your server's status that refreshes itself every few
+seconds (`RV_REFRESH=10 rvmodes` changes that, `RV_REFRESH=0` turns it off; `NO_COLOR=1` for plain text).
+
+Or single commands, `rvmodes <command>`:
 
 ```sh
-sudo podman exec -it rvserver rv menu
+rvmodes status                       # modes, players, memory, addresses
+rvmodes watch                        # the same, live, until a key is pressed
+rvmodes node                         # review status, server kit version
+rvmodes ip                           # the address players join (IN USE), IPv4 / IPv6, private network
+rvmodes mode duos on                 # switch a mode on or off
+rvmodes restart solo                 # restart / stop / start a mode, or one server (solo-02, custom-01)
+rvmodes settings solo                # a mode's settings (changed ones highlighted)
+rvmodes set solo SpawnBot 40         # change one - empty servers of the mode restart at once
+rvmodes ports                        # the servers and their UDP ports (rvmodes ports ... --now to change)
+rvmodes custom stop custom-01        # custom-match servers: servers 0-4 | stop | start | restart
+rvmodes flex on                      # team modes share one server; flex stop | start | restart
+rvmodes protect                      # DDoS protection: status and the steps (see below)
+rvmodes update                       # install the newest server kit
+rvmodes logs solo 100                # last lines of a log
+rvmodes leave                        # remove from the server list (before deleting)
+rvmodes help                         # every command
 ```
 
-Or single commands:
-
-```sh
-sudo podman exec rvserver rv status                  # modes, players, memory
-sudo podman exec rvserver rv node                    # review status, server kit version
-sudo podman exec rvserver rv mode duos on            # switch a mode on or off
-sudo podman exec rvserver rv restart solo            # restart / stop / start one mode
-sudo podman exec rvserver rv settings solo           # show a mode's settings
-sudo podman exec rvserver rv set solo SpawnBot 40    # change one (add --restart to apply now)
-sudo podman exec rvserver rv set solo SweatyBots true       # on/off settings take true or false
-sudo podman exec rvserver rv update                  # install the newest server kit
-sudo podman exec rvserver rv logs solo 100           # last lines of a log
-sudo podman exec rvserver rv leave                   # remove from the server list (before deleting)
-sudo podman exec rvserver rv help                    # every command
-```
+Every change made in the terminal shows up in the web page's audit log too.
 
 ### Everyday
 
@@ -621,6 +638,34 @@ The Linux container support is a community contribution. It uses the official se
 
 ---
 
+## Protection against flood attacks
+Servers running rVclient are protected against flood attacks - junk traffic sent at a server to knock players out of their matches. The protection arrives with your server's automatic updates (server kit 2026.11.23.3 and newer):
+- **Players in a match keep playing** - flood traffic is thrown away before the game sees it, and your server no longer answers it.
+- **New players can still join during an attack** - they need the **rVclient launcher 1.7.82 or newer**.
+- **No mass drops** - if many players go silent at the same moment, the server waits instead of removing them all.
+- **Attacks show up for the rVclient team**, so we can see when and where they happen.
+
+Nothing to set up - keep your server updating itself. Players may notice a short stutter for a few seconds when an attack starts; it settles on its own.
+
+### Your own DDoS protection with X4B (Linux)
+If you want your own protection service in front of your server, a Linux server can use an
+[X4B](https://www.x4b.net) service. Players then connect to X4B's protected address, your server's own address
+stays private, and players keep their real address on your server.
+
+1. **In the X4B dashboard:** add a **GRE** tunnel to your server's address (with all of your service's
+   locations), and a port rule: your server's UDP range (`rvmodes ports` shows it), backend method
+   **Encapsulated (NAT)**, that tunnel, the generic UDP / Layer-4 filter. Then download the tunnel's Linux
+   script (Tunnels > Setup Tunnel > Linux) and copy it to your server. Keep it private - it holds the tunnel key.
+2. **On your server:** `rvmodes x4b-tunnel install ./tunnel.sh` - it runs X4B's script now and at every boot,
+   and lets your firewall (ufw) accept the tunnel. Your cloud provider's firewall must accept GRE (IP
+   protocol 47) from X4B too.
+3. **Switch:** `rvmodes protect x4b <your X4B protected IP>`, or **Addresses & DDoS protection** on the web
+   page. It waits until no server has a player (add `--now` to switch at once). Game traffic that does not
+   come through the tunnel is then dropped.
+
+Back to your own address any time: `rvmodes protect off`. Check it: `rvmodes x4b-tunnel status`,
+`rvmodes protect`.
+
 ## Credits
 Fixes contributed by community server hosts - thank you!
 
@@ -635,7 +680,7 @@ Found a problem and have a fix? Share it in the rVclient Discord - we test it, b
 ### Built on
 | Project | Used for |
 |---|---|
-| [**UE4-Librarian**](https://github.com/Aeyth8/UE4-Librarian) by **Aeyth8** | The DLL loader (`dxgi.dll` + `DList.ini`) that loads the server's mods into the game server, and Client.dll into players' games |
+| [**UE4-Librarian**](https://github.com/Aeyth8/UE4-Librarian) by **Aeyth8** | The DLL loader (`dxgi.dll` + `DList.ini`) that loads the server's mods into the game server (until the server kit moves to rVclient's own loader) |
 | [**Unreal Mod Unlocker**](https://github.com/IllusorySoftware/UnrealModUnlocker-Public) by **Illusory Software** | The proxy code inside that loader, and the server's loose-file mod loading (`UnrealModPlugins/UnrealModUnlocker.dll`) |
 
 Questions? Ask in the rVclient Discord.
