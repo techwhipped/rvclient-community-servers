@@ -22,9 +22,13 @@ On a home internet connection setup always makes a **private** server - public c
 - Your game is never changed - it keeps starting from the launcher, even while your server runs.
 - Updates come by themselves; to remove a server, run `Uninstall-RVServer.bat` on Windows (or Remove in the launcher for a private server), or `rvmodes leave` on Linux.
 - **Community servers:** open UDP **7777-7781** and **7877-7881** (warm spares) in your provider's firewall or router. Plan about **4 GB RAM per Battle Royale mode** on Windows (two servers each, about 2 GB per server with memory saving); on Linux each server needs about **2.7 GB** and a little CPU even when idle.
+- **Protection:** every server is protected against flood attacks with no setup. If you want more, put your own
+  [X4B](https://www.x4b.net) DDoS protection in front of your server, on Windows or Linux - see
+  [Your own DDoS protection with X4B](#your-own-ddos-protection-with-x4b-windows-and-linux).
 
 **Contents:** [Windows](#windows) · [Linux](#linux) · [Managing the server](#managing-the-server-on-linux) ·
-[Memory sharing](#memory-sharing-between-modes-ksm) · [Ports](#ports) · [Removing a server](#removing-a-server) · [Problems](#problems)
+[Memory sharing](#memory-sharing-between-modes-ksm) · [Ports](#ports) · [Removing a server](#removing-a-server) · [Problems](#problems) ·
+[DDoS protection](#protection-against-flood-attacks)
 
 ---
 
@@ -57,9 +61,15 @@ On a home internet connection setup always makes a **private** server - public c
 Optional: right-click **`Host-Check.ps1` > Run with PowerShell** first. It rates CPU, RAM, disk and network
 and changes nothing.
 
-Manage the server with the **rV Modes (server)** shortcut on your desktop: modes on/off, bots per match,
-barge countdown (gear button), restarts, review status and updates. More details are in
-[`RVServer-Setup/README.txt`](RVServer-Setup/README.txt).
+Manage the server with the **rV Modes (server)** shortcut on your desktop:
+- modes on/off, bots per match, barge countdown (gear button), restarts, review status and updates;
+- **Custom matches** and **Servers per mode**: **Stop / Start / Restart** each custom-match server and each
+  team-mode server. A server you stop stays stopped until you start it again;
+- **DDoS protection**: the address players join (marked IN USE), every address on the machine (public,
+  private network, Radmin VPN, Tailscale, IPv6) and the switch to your own X4B protection
+  ([steps below](#your-own-ddos-protection-with-x4b-windows-and-linux)).
+
+More details are in [`RVServer-Setup/README.txt`](RVServer-Setup/README.txt).
 
 ---
 
@@ -647,11 +657,25 @@ Servers running rVclient are protected against flood attacks - junk traffic sent
 
 Nothing to set up - keep your server updating itself. Players may notice a short stutter for a few seconds when an attack starts; it settles on its own.
 
-### Your own DDoS protection with X4B (Linux)
-If you want your own protection service in front of your server, a Linux server can use an
+### Your own DDoS protection with X4B (Windows and Linux)
+If you want your own protection service in front of your server, your server can use an
 [X4B](https://www.x4b.net) service. Players then connect to X4B's protected address, your server's own address
-stays private, and players keep their real address on your server.
+stays private, and players keep their real address on your server. Needs server kit 2026.12.3.2 or newer
+(it arrives with the automatic updates).
 
+#### Windows
+1. **In the X4B dashboard:** Tunnels > add a **GRE** tunnel to your server's address (with all of your service's
+   locations). Ports > add a rule: your server's UDP range (shown in rV Modes > **DDoS protection**), backend
+   method **Encapsulated (NAT)**, that tunnel, the generic UDP / Layer-4 filter.
+2. **Tunnels > Action > Setup Tunnel > Microsoft Windows > Download Application.** Unzip it on your server, run
+   `x4bwintunnel.exe` as Administrator, check it connects, then type `install` so it starts at every boot.
+   Keep it private - it holds the tunnel key.
+3. Your cloud provider's firewall must accept **GRE (IP protocol 47)** from X4B's filtering endpoints (the
+   tunnel's Information page).
+4. **Switch:** rV Modes > **DDoS protection** > enter X4B's protected IP, pick the tunnel address (10.16.x.x) and
+   your range, then **Switch to X4B**. Every server restarts (about a minute). Switch back there any time.
+
+#### Linux
 1. **In the X4B dashboard:** add a **GRE** tunnel to your server's address (with all of your service's
    locations), and a port rule: your server's UDP range (`rvmodes ports` shows it), backend method
    **Encapsulated (NAT)**, that tunnel, the generic UDP / Layer-4 filter. Then download the tunnel's Linux

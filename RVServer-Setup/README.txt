@@ -65,6 +65,10 @@ MANAGING YOUR SERVER
   your review status, update. The gear button has each mode's settings: bots per match, barge
   countdown, Warm spare server, Auto barge countdown (shortest / longest), Memory saving,
   Bots on teams and more.
+  Custom matches and Servers per mode: Stop / Start / Restart each custom-match server and each
+  team-mode server. A server you stop stays stopped until you start it again.
+  DDoS protection: the address players join (IN USE), every address on this PC (public, private,
+  Radmin VPN, Tailscale, IPv6) and the switch to your own X4B protection (see below).
   Updates come by themselves - you never download server files again by hand. After an update,
   restart rV Modes' servers (or reboot) once so the warm spares start.
   Node.js is the one thing that does not update itself. Re-running Setup-RVServer.bat on an
@@ -83,6 +87,20 @@ PROTECTION AGAINST FLOOD ATTACKS
   still join during an attack (rVclient 1.7.82 or newer), and the server does not drop everyone
   at once. It comes with the automatic updates - nothing to set up. Players may notice a short
   stutter for a few seconds when an attack starts.
+
+YOUR OWN DDOS PROTECTION WITH X4B (optional, server kit 2026.12.3.2 or newer)
+  Players connect to X4B's protected address; your server's own address stays private and
+  players keep their real address on your server.
+  1. X4B dashboard (x4b.net): Tunnels > add a GRE tunnel to your server's address with all of
+     your service's locations. Ports > add a rule: your UDP range (rV Modes > DDoS protection
+     shows it), backend method Encapsulated (NAT), that tunnel, the generic UDP / Layer-4 filter.
+  2. Tunnels > Action > Setup Tunnel > Microsoft Windows > Download Application. Unzip it on
+     your server, run x4bwintunnel.exe as Administrator, check it connects, then type install so
+     it starts at every boot. Keep it private - it holds the tunnel key.
+  3. Your cloud provider's firewall must accept GRE (IP protocol 47) from X4B's filtering
+     endpoints (the tunnel's Information page).
+  4. rV Modes > DDoS protection: enter X4B's protected IP, pick the tunnel address (10.16.x.x)
+     and your range, then Switch to X4B. Every server restarts (about a minute).
 
 REMOVING IT
   Private server: Server Status > My private servers > Remove (on the PC that runs it).
