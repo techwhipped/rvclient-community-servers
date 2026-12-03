@@ -3,7 +3,7 @@
 //   podman exec -it rvserver rv menu        interactive menu
 //   podman exec rvserver rv <command> ...   single commands (see HELP)
 import { createInterface } from 'node:readline/promises';
-import { MODES, isConfigured } from './lib.mjs';
+import { MODES, SPARE_MODE_KEYS, isConfigured, modePort, sparePort } from './lib.mjs';
 import * as ops from './ops.mjs';
 import { audit, issueOwnerPassword } from './webui/auth.mjs';
 
@@ -18,22 +18,27 @@ export const HELP = `Rumbleverse server - terminal admin
   rv status                            modes, players, memory, supervisor
   rv node                              your server as the backend sees it (review status, versions)
   rv mode <mode> on|off                switch a mode on or off
-  rv start|stop|restart <mode>         control one mode's server
+  rv start|stop|restart <mode|server> control a mode's servers, or one server (e.g. solo-02)
   rv restart-all                       restart every running mode
   rv settings <mode>                   show a mode's settings
   rv set <mode> <setting> <value> [--restart]
                                        change a setting (e.g. rv set solo SpawnBot 40)
   rv update | rv rollback              install the latest server kit / go back one version
   rv supervisor start|stop|restart     all game servers at once (stop keeps them down)
-  rv logs <supervisor|setup|mode|mode-spare> [lines]
+  rv logs <supervisor|setup|mode|server|...-spare> [lines]
   rv leave                             remove this server from the rVclient server list (before deleting it)
   rv setup                             first-time setup on the terminal
   rv owner-password                    the admin panel owner's one-time password (once; refused afterwards)
   rv reset-owner                       remove the owner's panel login, issue a new one-time password
-  rv swap status | restart <mode>      Zero Wait: each mode's server and its warm spare (port + 100)
+  rv swap status | restart <mode>      Zero Wait: the method, each mode's server and its second server
+  rv swap method [pairs|spare]         the Zero Wait method: server pairs (one port) or the kit's
+                                       warm spare (two ports, the backend chooses)
   rv swap on|off <mode>                Zero Wait on or off for a mode (no waiting between matches)
 
-  Modes: ${MODES.map(m => m.key).join(', ')}`;
+  rv ports                             the servers and UDP ports this box uses
+
+  Modes: ${MODES.map(m => m.key).join(', ')}. A mode can run several servers (RV_COUNTS=solo=4):
+  solo-01, solo-02, ... each on its own port.`;
 
 const gb = mb => mb == null ? '-' : `${(mb / 1024).toFixed(2)} GB`;
 const up = s => !s ? '-' : s < 3600 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m`;
@@ -47,13 +52,23 @@ async function printStatus() {
         console.log(`Supervisor ${sup.state.state}${sup.state.upSec ? ` for ${up(sup.state.upSec)}` : ''}` +
             (sup.state.pendingRestart ? '  (restart pending after a supervisor update)' : ''));
     } catch (e) { console.log(`Supervisor: ${e.message}`); }
+    const zw = ops.pairsInfo();
+    console.log(`Zero Wait ${zw.kind}${zw.pending ? ' (a method change is pending)' : ''}${zw.warned ? ` - ${zw.warned}` : zw.reason ? ` - ${zw.reason}` : ''}`);
     let list = [];
-    try { list = await ops.instances(); } catch (e) { console.log(e.message); return; }
+    try { list = await ops.instances(); } catch (e) {
+        console.log(e.message);
+        console.log(`  Game ports: ${MODES.map(m => `${m.label} ${modePort(m)}/udp`).join(', ')}`);
+        return;
+    }
     console.log('');
     console.log(`  ${'Mode'.padEnd(11)} ${'Port'.padEnd(5)} ${'On'.padEnd(4)} ${'State'.padEnd(18)} ${'Players'.padEnd(8)} ${'Uptime'.padEnd(8)} ${'Memory'.padEnd(9)} Restarts/crashes`);
     for (const i of list) {
         console.log(`  ${i.label.padEnd(11)} ${String(i.port).padEnd(5)} ${(i.modeOn ? 'yes' : 'no').padEnd(4)} ${i.state.padEnd(18)} ${String(i.players ?? 0).padEnd(8)} ${up(i.uptimeSec).padEnd(8)} ${gb(i.rssMb).padEnd(9)} ${i.restarts}/${i.crashes}`);
     }
+    if (zw.kind === 'spare') console.log(`  Warm spare ports: ${SPARE_MODE_KEYS.map(k => {
+        const m = MODES.find(x => x.key === k);
+        return `${m.label} ${sparePort(m)}/udp`;
+    }).join(', ')}`);
     const y = ops.system();
     console.log(`\nMemory available ${gb(y.memAvailMb)} of ${gb(y.memTotalMb)}   load ${y.load.join(' / ')} (${y.cpus} CPUs)` +
         (y.disk ? `   disk free ${y.disk.freeGb} GB` : ''));
@@ -72,6 +87,7 @@ const hint = x => x.type === 'int' ? ` (${x.min}-${x.max})` : x.type === 'bool' 
 function printSettings(mode) {
     const s = ops.getSettings(mode);
     console.log(`${s.label} settings:`);
+    if (s.notice) console.log(`  ${s.notice}`);
     for (const x of s.settings) console.log(`  ${x.name.padEnd(22)} ${(x.unset ? '(default)' : String(x.value)).padEnd(10)} ${x.label !== x.name ? x.label : ''}${hint(x)}`);
 }
 

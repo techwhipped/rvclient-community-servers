@@ -1135,11 +1135,17 @@ const auditRows = entries => entries.map(e => ({ at: e.at, by: { name: e.user, r
   detail: [e.detail, e.ip ? `from ${e.ip}` : ''].filter(Boolean).join(' · ') }));
 
 // ---- Servers (the panel's "Our servers" page, for one box) --------------------------------------------
+const ZW_KIND = { pairs: 'server pairs', spare: 'warm spare', none: 'single servers' };
 function zeroWaitCard() {
-  const p = st.pairs || { available: false, reason: '', modes: [] };
+  const p = st.pairs || { available: false, kind: 'none', reason: '', modes: [] };
+  const want = p.requestedNow || p.requested || 'pairs';
+  const method = can('servers.mode') ? `<select id="zwmethod" aria-label="Zero Wait method" style="width:auto">
+      <option value="pairs"${want === 'pairs' ? ' selected' : ''}>Server pairs (one port, this box switches)</option>
+      <option value="spare"${want === 'spare' ? ' selected' : ''}>Warm spare (two ports, the backend chooses)</option></select>` : '';
+  const running = `Running: ${ZW_KIND[p.kind] || ZW_KIND.none}${p.pending ? ' - change pending, applies when every server is empty' : ''}${p.warned ? ' - ' + p.warned : p.reason ? ' - ' + p.reason : ''}`;
   const rows = st.instances.filter(i => !(p.kind === 'spare' && i.mode === 'playground'));
   return `<div class="card"><div class="card-h"><div class="grow"><h2>${ic('clock')} Zero Wait</h2>
-      <p>No waiting between matches: a second server of the mode is already started, so players queue straight into the next match. It needs memory for one more server of that mode, and its port + ${p.portOffset || 100} open to players.${p.available ? '' : ` <b>Not available here: ${esc(p.reason || 'unknown')}</b>`}</p></div></div>
+      <p>No waiting between matches: a second server of the mode is already started, so players queue straight into the next match. It needs memory for one more server of that mode, and its port + ${p.portOffset || 100} open to players.${p.available ? '' : ` <b>Not available here: ${esc(p.reason || 'unknown')}</b>`}</p><p class="small dim" style="margin-top:4px">${esc(running)}</p></div><div class="acts">${method}</div></div>
     <div class="card-b"><div class="modes">${rows.map(i => { const zon = p.modes.includes(i.mode); return `<div class="mode">
       <div class="av ${zon ? '' : 'off'}">${ic(MODE_ICON[i.mode] || 'pad')}</div>
       <div class="grow"><b>${esc(MODE_NAMES[i.mode] || i.label)}</b><span class="${zon ? 'on-t' : 'off-t'}">${zon ? 'On' : 'Off'}</span></div>
@@ -1165,6 +1171,8 @@ function bind(root) {
   root.querySelectorAll('[data-act]').forEach(b => b.onclick = () => { document.querySelectorAll('.menu.open').forEach(m => m.classList.remove('open')); act(b.dataset); });
   root.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => setMode(b.dataset.mode, b.dataset.on === '1'));
   root.querySelectorAll('[data-pair]').forEach(b => b.onclick = () => setPair(b.dataset.pair, b.dataset.on === '1'));
+  const zw = root.querySelector('#zwmethod');
+  if (zw) zw.onchange = () => setZeroWaitMethod(zw.value);
   root.querySelectorAll('[data-srvset]').forEach(b => b.onclick = () => settingsDialog(b.dataset.inst));
   root.querySelectorAll('[data-menu]').forEach(b => b.onclick = e => { e.stopPropagation();
     const m = b.parentElement, was = m.classList.contains('open');
@@ -1219,6 +1227,13 @@ async function supervisor(a) {
     message: a === 'stop' ? 'They stay down until you start them again. Players are disconnected.' : 'Every game server restarts. Players are disconnected.', confirm: a === 'stop' ? 'Stop all' : 'Restart' })) return;
   done(post(`/api/supervisor/${a}`), a === 'start' ? 'Starting all servers' : a === 'stop' ? 'Stopping all servers' : 'Restarting the supervisor');
 }
+// Zero Wait method (MCha 10-30): server pairs = one port, this box switches; warm spare = two ports, the backend chooses.
+async function setZeroWaitMethod(method) {
+  const label = method === 'spare' ? 'warm spare (two ports, the backend chooses)' : 'server pairs (one port, this box switches)';
+  if (await dialog({ title: 'Change the Zero Wait method?', message: `Use ${label}? The box restarts its servers to apply it once every server is empty (at most 30 minutes).`, confirm: 'Change it', icon: 'clock' }))
+    done(post('/api/zerowait', { method }), `Zero Wait method: ${label} - applies when every server is empty`);
+  else refresh(true);
+}
 // A server's settings, in the panel's settings dialog.
 async function settingsDialog(instance) {
   const sv = cache.nodes[0].servers.find(s => s.instance === instance);
@@ -1238,7 +1253,7 @@ async function settingsDialog(instance) {
   back.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="sst">
     <div class="m-head"><div class="m-ic">${ic('gear')}</div><div class="grow"><h3 id="sst">${esc(r.label || MODE_NAMES[sv.mode] || sv.mode)} settings - ${esc(cache.nodes[0].name)}</h3>
       <p>${esc(sv.instance)} · port ${sv.port}. Saved into this server's config (what RV Modes edits); applies after its current match.</p></div></div>
-    <div class="notes" style="max-height:52vh">${r.settings.map(field).join('') || '<p class="dim">No editable settings in this config.</p>'}</div>
+    <div class="notes" style="max-height:52vh">${r.notice ? `<p class="small dim">${esc(r.notice)}</p>` : ''}${r.settings.map(field).join('') || '<p class="dim">No editable settings in this config.</p>'}</div>
     ${edit ? `<label class="small" style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="ss-restart"> Restart this server now (ends a match in progress)</label>` : ''}
     <div class="modal-acts"><button class="btn ghost" data-x>${edit ? 'Cancel' : 'Close'}</button>${edit ? '<button class="btn primary" data-ok>Save</button>' : ''}</div></div>`;
   const close = () => { back.remove(); document.removeEventListener('keydown', key); };
@@ -1396,6 +1411,7 @@ async function drawSetup(force) {
       <label class="field" style="margin-top:14px"><span>Server name</span><input id="sname" maxlength="60" placeholder="e.g. Tokyo Community"></label>
       <div class="grid2" style="margin-top:14px"><label class="field"><span>Address players connect to</span><input id="sip" placeholder="detecting..."></label>
         <label class="field" id="sregbox"><span>Region</span><select id="sreg"></select></label></div>
+      <label class="field" style="margin-top:14px"><span>Additional addresses players can connect to (optional, comma separated, IPv4 or IPv6)</span><input id="sips" placeholder="e.g. 203.0.113.7, 2001:db8::7"></label>
       <label class="field" style="margin-top:14px"><span>Modes to run</span></label><p class="small dim" id="sfit" style="margin:0"></p>
       <div class="chips" id="smodes" style="margin-top:8px">${['solo', 'playground', 'duos', 'trios', 'squads'].map(m => `<label class="mchip"><input type="checkbox" value="${m}" ${['solo', 'playground'].includes(m) ? 'checked' : ''}> ${MODE_NAMES[m]}</label>`).join('')}</div>
       <details style="margin-top:14px"><summary class="dim small">Already registered? Use an existing node id and key</summary>
@@ -1416,7 +1432,7 @@ async function drawSetup(force) {
     const edition = $('#sed').value, modes = [...$('#smodes').querySelectorAll('input:checked')].map(i => i.value);
     if (!modes.length) return toast('Pick at least one mode', true);
     try { await post('/api/setup', { edition, setupCode: $('#scode').value, contact: $('#scontact').value, name: $('#sname').value, modes,
-        publicIp: $('#sip').value, region: edition === 'private' ? '' : $('#sreg').value, nodeId: $('#snid').value, nodeKey: $('#snkey').value });
+        publicIp: $('#sip').value, publicIps: $('#sips').value, region: edition === 'private' ? '' : $('#sreg').value, nodeId: $('#snid').value, nodeKey: $('#snkey').value });
       toast('Setup started'); drawSetup(true); } catch (x) { toast(x.message, true); }
   };
 }

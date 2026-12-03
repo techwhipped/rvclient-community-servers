@@ -12,7 +12,15 @@
 # Every question can be answered in advance through an environment variable (RV_GAME_ZIP or
 # RV_GAME_DIR = an unpacked game folder, e.g. the one the rVclient player setup uses,
 # RV_DATA_DIR, RV_EDITION=community|private, RV_SETUP_CODE, RV_CONTACT, RV_NAME, RV_PUBLIC_IP,
-# RV_MODES=solo,duos,..., RV_SWAP=solo,... (Zero Wait), RV_KSM=on|off, RV_WEBUI=on|off).
+# RV_PUBLIC_IPS, RV_MODES=solo,duos,..., RV_SWAP=solo,... (Zero Wait modes), RV_ZEROWAIT=pairs|spare
+# (Zero Wait method), RV_KSM=on|off, RV_WEBUI=on|off).
+# RV_PUBLIC_IPS lists additional addresses the box answers on (comma separated, IPv4 or IPv6,
+# primary excluded, up to 7 more), so one game server can be reached on every address.
+# A mode can run several servers (RV_COUNTS=solo=4: solo-01 to solo-04, each on its own port).
+# The game ports are 7777-7781, extra servers on the next free ports, unless RV_PORT_BASE=<first
+# port> (every server gets the next port), RV_PORTS=<mode or server>=<port>,..., RV_SPARE_OFFSET=<n>
+# or RV_SPARE_PORTS=<mode or server>=<port>,... say otherwise; a warm spare is its server's port +
+# 100 by default.
 # With RV_UNATTENDED=1 it never asks: unanswered questions take the suggested answer.
 set -euo pipefail
 
@@ -26,6 +34,7 @@ bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 info() { printf '  %s\n' "$*"; }
 warn() { printf '\033[33m  %s\033[0m\n' "$*"; }
 die() { printf '\033[31m\n  %s\033[0m\n\n' "$*" >&2; exit 1; }
+join_list() { local IFS="$1"; shift; echo "$*"; }
 UNATTENDED=0; [[ "${RV_UNATTENDED:-}" =~ ^(1|yes|true|on)$ ]] && UNATTENDED=1
 ask() {   # ask "question" "default" ["preset answer"] -> REPLY
     local q="$1" def="${2:-}" preset="${3:-}"
@@ -66,6 +75,16 @@ fi
 if [ "$ENGINE" = docker ] && ! docker info >/dev/null 2>&1; then
     die "Docker is installed but not usable by this user. Run the installer with sudo."
 fi
+IMAGE_PULLED=0
+pull_image() {
+    [ "$IMAGE_PULLED" = 1 ] && return
+    info "Downloading the server image (about 800 MB)..."
+    if ! $ENGINE pull -q "$IMAGE" >/dev/null 2>&1; then
+        $ENGINE image inspect "$IMAGE" >/dev/null 2>&1 || die "Could not download $IMAGE. Check the internet connection and try again."
+        warn "Could not download a newer image; using the one already on this machine."
+    fi
+    IMAGE_PULLED=1
+}
 
 MEM_MB=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
 KVER="$(uname -r)"; KMAJ=${KVER%%.*}; KMIN=${KVER#*.}; KMIN=${KMIN%%.*}
@@ -76,6 +95,11 @@ USE_NTSYNC=0
 if [ -e /dev/ntsync ]; then USE_NTSYNC=1
 elif [ "$IS_ROOT" = 1 ] && modprobe ntsync 2>/dev/null && [ -e /dev/ntsync ]; then USE_NTSYNC=1
 fi
+# AppArmor hosts (Ubuntu, Debian) put a profile on the container that refuses the mount that
+# "ip netns add" makes, so the server pairs cannot create their namespaces. The container runs
+# with apparmor=unconfined; SELinux hosts keep their label (SecurityLabelDisable covers it).
+USE_APPARMOR=0
+if [ -r /sys/module/apparmor/parameters/enabled ] && grep -qx Y /sys/module/apparmor/parameters/enabled; then USE_APPARMOR=1; fi
 if [ "$USE_NTSYNC" = 1 ] && [ "$IS_ROOT" = 1 ] && ! grep -qsx ntsync /etc/modules-load.d/*.conf; then
     mkdir -p /etc/modules-load.d && echo ntsync > /etc/modules-load.d/rvserver-ntsync.conf
 fi
@@ -206,6 +230,8 @@ else
     [[ "$REPLY" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "That is not an IPv4 address."
     ENV_ARGS+=(RV_PUBLIC_IP="$REPLY")
     PUBLIC_IP="$REPLY"
+    ask "Additional public IPs, comma separated, optional" "" "${RV_PUBLIC_IPS:-}"
+    [ -n "$REPLY" ] && ENV_ARGS+=(RV_PUBLIC_IPS="$REPLY")
     echo
 
     # ------------------------------------------------------------ modes
@@ -238,29 +264,89 @@ else
         [[ "$n" =~ ^[1-5]$ ]] || die "Use the numbers 1 to 5."
         MODES="${MODES:+$MODES,}${MODES_ALL[$((n - 1))]}"
     done
-    COUNT=$(echo "$MODES" | tr ',' '\n' | sort -u | wc -l)
-    [ "$COUNT" -gt "$FIT_KSM" ] && warn "$COUNT modes may be more than this machine can run smoothly. You can switch modes off later."
     ENV_ARGS+=(RV_MODES="$MODES")
+    info "A busy mode can run more than one server (each takes its own port and memory)."
+    ask "More servers of a mode, for example solo=4 (Enter for one each)" "" "${RV_COUNTS:-}"
+    RV_COUNTS="$REPLY"
     echo
 fi
 
+# ---------------------------------------------------------------- game ports
+# The servers and their UDP ports come from the image, by the same rules the container applies when
+# it starts (rv ports): RV_COUNTS, RV_PORT_BASE, RV_PORTS, RV_SPARE_OFFSET and RV_SPARE_PORTS on top
+# of what an existing server's files already say, so a rerun opens the same ports. Nothing is written
+# here; a bad choice stops the installer before anything is started.
+pull_image
+PORT_ENV=()
+for _v in RV_COUNTS RV_PORT_BASE RV_PORTS RV_SPARE_OFFSET RV_SPARE_PORTS; do
+    if [ -n "${!_v:-}" ]; then PORT_ENV+=(-e "$_v=${!_v}"); ENV_ARGS+=("$_v=${!_v}"); fi
+done
+if ! _layout="$($ENGINE run --rm --network none -v "$DATA:/data:Z" "${PORT_ENV[@]}" "$IMAGE" ports 2>&1)"; then
+    die "Game ports: $(echo "$_layout" | tail -n 1)"
+fi
+declare -A SERVER_MODE=() SERVER_PORT=() SERVER_SPARE=()
+SERVER_IDS=()
+while read -r _kind _id _mode _port _spare; do
+    [ "$_kind" = server ] || continue
+    SERVER_IDS+=("$_id"); SERVER_MODE[$_id]=$_mode; SERVER_PORT[$_id]=$_port; SERVER_SPARE[$_id]=$_spare
+done <<< "$_layout"
+[ ${#SERVER_IDS[@]} -gt 0 ] || die "Game ports: the image gave no server list."
+# The servers of the modes this box runs: the modes chosen on a new server, every mode on an
+# existing one (its choice lives in its own files).
+in_modes() { [ -z "${MODES:-}" ] || [[ ",$MODES," == *",$1,"* ]]; }
+COUNT=0
+for _id in "${SERVER_IDS[@]}"; do in_modes "${SERVER_MODE[$_id]}" && COUNT=$((COUNT + 1)); done
+if [ -n "${MODES:-}" ]; then
+    [ "$COUNT" -gt "${FIT_KSM:-5}" ] && warn "$COUNT servers may be more than this machine can run smoothly. You can switch modes off later."
+fi
+_list=""
+for _id in "${SERVER_IDS[@]}"; do in_modes "${SERVER_MODE[$_id]}" && _list="${_list:+$_list, }$_id ${SERVER_PORT[$_id]}"; done
+info "Game servers (UDP): $_list"
+echo
+
 # ---------------------------------------------------------------- Zero Wait
-# The server kit's warm spare: a second server of the mode on its port + 100. Server kits before 2026.10.10.1
-# have none; on those the container runs server pairs instead, which need IP forwarding and network rights
-# (given when installed as root).
+# Two methods. Server pairs (the default for now): one port, the container forwards it between two
+# servers and switches after the round's match reports are uploaded. Warm spare: the kit's second
+# server on the mode's spare port (by default the mode's port + 100), both registered, the backend
+# sends players to the idle one.
+# Server pairs need IP forwarding and the network rights given here when installed as root.
 bold "8. Zero Wait (no waiting between matches)"
-SWAP=""
+case "${RV_ZEROWAIT:-}" in
+    ""|pairs|spare) ;;
+    *) die "RV_ZEROWAIT must be pairs or spare." ;;
+esac
+info "Two ways to keep the next match ready:"
+info "  1) Server pairs (default): two servers, the mode's own port. The container switches the"
+info "     port after the round's match reports are uploaded."
+info "  2) Warm spare: a second server on the mode's spare port (by default the mode's port + 100)."
+info "     Both report to the backend, which sends players to the one in its lobby."
+case "${RV_ZEROWAIT:-}" in pairs) PRE_METHOD=1 ;; spare) PRE_METHOD=2 ;; *) PRE_METHOD="" ;; esac
+ask "Choose 1 or 2" "1" "$PRE_METHOD"
+case "$REPLY" in
+    1|pairs) METHOD=pairs ;;
+    2|spare) METHOD=spare ;;
+    *) die "Choose 1 (server pairs) or 2 (warm spare)." ;;
+esac
+[ "$METHOD" = spare ] && ENV_ARGS+=(RV_ZEROWAIT=spare)
+[ "$IS_ROOT" = 0 ] && [ "$METHOD" = pairs ] && warn "Without root the container gets no NET_ADMIN/SYS_ADMIN: Zero Wait falls back to the warm spare."
 if [ "$IS_ROOT" = 1 ]; then
-    printf '# Rumbleverse server (Zero Wait on server kits before 2026.10.10.1): the container forwards between its game servers and the internet.\nnet.ipv4.ip_forward = 1\n' > /etc/sysctl.d/80-rvserver-forward.conf
+    printf '# Rumbleverse server (Zero Wait server pairs): the container forwards between its game servers and the internet.\nnet.ipv4.ip_forward = 1\n' > /etc/sysctl.d/80-rvserver-forward.conf
     sysctl -q -w net.ipv4.ip_forward=1
 fi
+SWAP=""
 if true; then
-    if [ -z "${MODES:-}" ]; then info "No modes chosen yet: switch it on later on the web page (Zero Wait switch) or with rv swap on <mode>."
+    if [ -z "${MODES:-}" ]; then info "No modes chosen yet: switch Zero Wait on later on the web page (Zero Wait switch) or with rv swap on <mode>."
     else
         info "Normally a mode needs a minute or two between matches while its server restarts. With Zero Wait"
         info "a second server of that mode is already started and waiting, so players queue straight into the"
-        info "next match. It needs memory for one more server of that mode (about $((EACH / 1000)).$(( (EACH % 1000) / 100 )) GB)"
-        info "and that server's port open to players: the mode's port + 100 (Solos 7877, Duos 7879, Trios 7880, Squads 7881)."
+        info "next match. It needs memory for one more server of that mode (about $((EACH / 1000)).$(( (EACH % 1000) / 100 )) GB)."
+        if [ "$METHOD" = spare ]; then
+            _hint=""
+            for _id in "${SERVER_IDS[@]}"; do
+                [ "${SERVER_SPARE[$_id]}" != - ] && in_modes "${SERVER_MODE[$_id]}" && _hint="${_hint:+$_hint, }$_id ${SERVER_SPARE[$_id]}"
+            done
+            info "With the warm spare method that server's port must also be open: ${_hint}."
+        fi
         # Suggest the battle royale modes (in the order chosen) that still fit next to the modes chosen.
         LEFT=$(( USABLE - FIRST - (COUNT - 1) * EACH )); DEF_SWAP=""
         for m in solo duos trios squads; do
@@ -321,17 +407,46 @@ echo
 # port is not opened - only the HTTPS port with RV_WEBUI_PUBLIC=1.
 WEB_PUBLIC=0; [[ "${RV_WEBUI_PUBLIC:-}" =~ ^(1|yes|true|on)$ ]] && [ "$USE_WEB" = 1 ] && WEB_PUBLIC=1
 HTTPS_PORT="${RV_WEBUI_HTTPS_PORT:-8443}"
+# The ports this box uses: every server of the modes chosen on a new server (of every mode on an
+# existing one, whose choice lives in its own files), and the warm spares only with the warm spare
+# method, for each server of the Zero Wait modes.
+MAIN_PORTS=()
+for _id in "${SERVER_IDS[@]}"; do in_modes "${SERVER_MODE[$_id]}" && MAIN_PORTS+=("${SERVER_PORT[$_id]}"); done
+if [ ${#MAIN_PORTS[@]} -gt 0 ]; then
+    mapfile -t MAIN_PORTS < <(printf '%s\n' "${MAIN_PORTS[@]}" | sort -n -u)
+fi
+MAIN_TEXT="$(join_list ', ' "${MAIN_PORTS[@]}")"
+SPARE_PORTS=()
+if [ "$METHOD" = spare ]; then
+    _swap_modes="${SWAP:-solo,duos,trios,squads}"
+    for _id in "${SERVER_IDS[@]}"; do
+        _m=${SERVER_MODE[$_id]}
+        [ "${SERVER_SPARE[$_id]}" != - ] && [[ ",$_swap_modes," == *",$_m,"* ]] && SPARE_PORTS+=("${SERVER_SPARE[$_id]}")
+    done
+    if [ ${#SPARE_PORTS[@]} -gt 0 ]; then
+        mapfile -t SPARE_PORTS < <(printf '%s\n' "${SPARE_PORTS[@]}" | sort -n -u)
+    fi
+fi
+SPARE_TEXT=""
+if [ ${#SPARE_PORTS[@]} -gt 0 ]; then SPARE_TEXT="$(join_list ', ' "${SPARE_PORTS[@]}")"; fi
 OPEN_PORTS=""
 [ "$WEB_PUBLIC" = 1 ] && OPEN_PORTS="$HTTPS_PORT/tcp"
 if [ "$IS_ROOT" = 1 ]; then
     if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-        firewall-cmd -q --permanent --add-port=7777-7781/udp; firewall-cmd -q --permanent --add-port=7877-7881/udp
+        for _p in "${MAIN_PORTS[@]}"; do firewall-cmd -q --permanent --add-port="$_p/udp"; done
+        if [ ${#SPARE_PORTS[@]} -gt 0 ]; then
+            for _p in "${SPARE_PORTS[@]}"; do firewall-cmd -q --permanent --add-port="$_p/udp"; done
+        fi
         [ "$WEB_PUBLIC" = 1 ] && firewall-cmd -q --permanent --add-port="$HTTPS_PORT/tcp"
-        firewall-cmd -q --reload; info "Firewall (firewalld): opened UDP 7777-7781, 7877-7881 (Zero Wait)${OPEN_PORTS:+ and $OPEN_PORTS}."
+        firewall-cmd -q --reload
+        info "Firewall (firewalld): opened UDP ${MAIN_TEXT}${SPARE_TEXT:+, and ${SPARE_TEXT} for Zero Wait}${OPEN_PORTS:+ and $OPEN_PORTS}."
     elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-        ufw allow 7777:7781/udp >/dev/null; ufw allow 7877:7881/udp >/dev/null
+        for _p in "${MAIN_PORTS[@]}"; do ufw allow "$_p/udp" >/dev/null; done
+        if [ ${#SPARE_PORTS[@]} -gt 0 ]; then
+            for _p in "${SPARE_PORTS[@]}"; do ufw allow "$_p/udp" >/dev/null; done
+        fi
         [ "$WEB_PUBLIC" = 1 ] && ufw allow "$HTTPS_PORT/tcp" >/dev/null
-        info "Firewall (ufw): opened UDP 7777-7781, 7877-7881 (Zero Wait)${OPEN_PORTS:+ and $OPEN_PORTS}."
+        info "Firewall (ufw): opened UDP ${MAIN_TEXT}${SPARE_TEXT:+, and ${SPARE_TEXT} for Zero Wait}${OPEN_PORTS:+ and $OPEN_PORTS}."
     fi
 fi
 
@@ -348,11 +463,7 @@ MID="$(printf '%s' "$MID" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 [ "$WEB_PUBLIC" = 1 ] && [ "$HTTPS_PORT" != 8443 ] && ENV_ARGS+=(RV_WEBUI_HTTPS_PORT="$HTTPS_PORT")
 [ "$WEB_PORT" != 8080 ] && ENV_ARGS+=(RV_WEBUI_PORT="$WEB_PORT")
 
-info "Downloading the server image (about 800 MB)..."
-if ! $ENGINE pull -q "$IMAGE" >/dev/null 2>&1; then
-    $ENGINE image inspect "$IMAGE" >/dev/null 2>&1 || die "Could not download $IMAGE. Check the internet connection and try again."
-    warn "Could not download a newer image; using the one already on this machine."
-fi
+pull_image
 $ENGINE rm -f "$NAME" >/dev/null 2>&1 || true
 
 QUADLET=""
@@ -381,6 +492,7 @@ if [ "$ENGINE" = podman ] && command -v systemctl >/dev/null 2>&1 && [ -d /run/s
         CAPS="SYS_RESOURCE"; [ "$IS_ROOT" = 1 ] && CAPS="SYS_RESOURCE NET_ADMIN SYS_ADMIN"
         [ -n "$CAPS" ] && echo "AddCapability=$CAPS"
         [ "$IS_ROOT" = 1 ] && echo "SecurityLabelDisable=true"
+        [ "$IS_ROOT" = 1 ] && [ "$USE_APPARMOR" = 1 ] && echo "PodmanArgs=--security-opt=apparmor=unconfined"
         [ "$USE_NTSYNC" = 1 ] && echo "AddDevice=/dev/ntsync"
         for e in "${ENV_ARGS[@]}"; do echo "Environment=\"$e\""; done
         echo
@@ -406,7 +518,7 @@ else
     ARGS=(--name "$NAME" --network host -v "$GAME_MOUNT" -v "$DATA:/data:Z")
     if [ "$IS_ROOT" = 1 ]; then
         ARGS+=(--cap-add SYS_RESOURCE --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt label=disable)
-        [ "$ENGINE" = docker ] && ARGS+=(--security-opt apparmor=unconfined)
+        if [ "$ENGINE" = docker ] || [ "$USE_APPARMOR" = 1 ]; then ARGS+=(--security-opt apparmor=unconfined); fi
     else ARGS+=(--cap-add SYS_RESOURCE); fi
     [ "$USE_NTSYNC" = 1 ] && ARGS+=(--device /dev/ntsync)
     for e in "${ENV_ARGS[@]}"; do ARGS+=(-e "$e"); done
@@ -447,6 +559,12 @@ else
 fi
 
 # ---------------------------------------------------------------- result
+# An existing setup keeps its state; the method chosen above wins over the environment.
+if [ "$ALREADY" = 1 ]; then
+    $ENGINE exec "$NAME" rv swap method "$METHOD" >/dev/null 2>&1 \
+        && info "Zero Wait method: $METHOD (applies when the servers are empty)." \
+        || info "Set the Zero Wait method later: $ENGINE exec $NAME rv swap method $METHOD"
+fi
 # The owner's one-time password for the admin panel (rv owner-password): issued once - a second run refuses.
 PASS=""; PASS_NOTE=""
 if [ "$USE_WEB" = 1 ]; then
@@ -482,7 +600,7 @@ info "Terminal menu:    $ENGINE exec -it $NAME rv menu"
 if [ -n "$QUADLET" ]; then
     if [ "$IS_ROOT" = 1 ]; then info "Service:          systemctl status $NAME"; else info "Service:          systemctl --user status $NAME"; fi
 fi
-info "Game ports:       UDP 7777-7781, and 7877-7881 for Zero Wait (also open them in your provider's firewall, if it has one)"
+info "Game ports:       UDP ${MAIN_TEXT}${SPARE_TEXT:+, and ${SPARE_TEXT} for Zero Wait (warm spare)} (also open them in your provider's firewall, if it has one)"
 echo
 if [ "${EDITION:-}" = community ]; then
     info "Your community server waits for approval by the rVclient admins. Nothing else to do."

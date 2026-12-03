@@ -29,7 +29,7 @@ Host your own Rumbleverse server with rVclient, on **Windows** or **Linux**.
 - RAM: about 3.5 to 4 GB for each mode you run (Playground alone is the lightest)
 - Disk: about 15 GB if setup copies your game files, about 1 GB if it links them
 - Private server: Tailscale or Radmin VPN on your PC and your friends' PCs, same network
-- Community server: a VPS or dedicated server, with **UDP 7777-7781** open in your provider's firewall (and 7877-7881 for Zero Wait)
+- Community server: a VPS or dedicated server, with **UDP 7777-7781** open in your provider's firewall (and 7877-7881 if you choose the warm spare method)
 
 ### Steps
 
@@ -60,13 +60,19 @@ barge countdown (gear button), restarts, review status and updates. More details
 The server runs in a container (Docker or Podman). The game server runs under Wine; the rVclient server
 software inside it is the official one and updates itself exactly as on Windows. No Windows is needed.
 
+Before every game start the container writes the engine config so the island loads once: the engine
+starts on the small SheikEntry map with the battle royale mode, and Server.dll loads at 5 seconds
+instead of 14. The game rewrites Engine.ini on exit, so the container writes the section again
+before the next start. This also applies to the server pairs: each pair server has its own Wine
+prefix, and the container writes the section in that prefix before every start of it.
+
 ### What you need
 
 - A 64-bit (x86_64) Linux VPS or server
 - **Podman** or **Docker** (see step 1)
 - RAM: about 3 GB for one mode, about 2.5 GB for each further mode (1.8 GB with memory sharing)
 - Disk: about 25 GB free
-- A public IPv4 address; **UDP 7777-7781** reachable, and 7877-7881 for Zero Wait (also in your provider's firewall, if it has one)
+- A public IPv4 address; **UDP 7777-7781** reachable, or the ports you choose (see [Ports](#ports)), and the warm spare ports with the warm spare method (also in your provider's firewall, if it has one)
 - Your Rumbleverse game zip (about 11 GB)
 
 ### Easiest way: from your own computer, onto a fresh VPS
@@ -112,9 +118,11 @@ It asks:
    *Server Status > My private servers > Set up a private server*)
 5. your **public IP** (detected for you, press Enter)
 6. which **modes** to run (it suggests how many fit in your RAM)
-7. which modes get **Zero Wait**, no waiting between matches (see
-   [Zero Wait](#zero-wait-no-waiting-between-matches-linux); about 2.5 GB more RAM per mode and its port + 100 open to players; it suggests
-   the modes that fit, empty for none, and it can be switched per mode later on the web page)
+7. which modes get **Zero Wait**, no waiting between matches, and which method it uses (see
+   [Zero Wait](#zero-wait-no-waiting-between-matches-linux); about 2.5 GB more RAM per mode. The
+   default method is server pairs; the warm spare method also needs the mode's spare port (by
+   default the mode's port + 100) open to players. It suggests the modes that fit, empty for none,
+   and both the method and the modes can be changed later on the web page)
 8. whether to switch on **memory sharing** (recommended with more than one mode)
 9. whether to turn on the **web admin page**
 
@@ -155,7 +163,13 @@ To skip the form, add the answers to the command before the image name, for exam
 | `RV_SETUP_CODE` | private: setup code from the launcher |
 | `RV_NAME` | server name |
 | `RV_MODES` | any of `solo,playground,duos,trios,squads`, or `all` |
+| `RV_COUNTS` | several servers of a mode, e.g. `solo=4` (solo-01 to solo-04, each on its own port; Linux; see [Ports](#ports)) |
+| `RV_PORT_BASE` | first game port: every server gets the next one, in the order `solo,playground,duos,trios,squads` (Linux) |
+| `RV_PORTS` | a port per mode or per server, e.g. `solo=8000,solo-02=8010`; wins over `RV_PORT_BASE` (Linux) |
+| `RV_SPARE_OFFSET` | a warm spare is its server's port + this (100 by default; Linux) |
+| `RV_SPARE_PORTS` | a warm spare port per mode or per server, e.g. `solo=9100` (Linux) |
 | `RV_PUBLIC_IP` | address players connect to (detected if empty) |
+| `RV_PUBLIC_IPS` | additional addresses players can connect to, comma separated (IPv4 or IPv6, up to 7 more) |
 | `RV_REGION` | e.g. `ap-northeast-1` (measured by ping if empty) |
 | `RV_KSM` | `on` = memory sharing between modes (see [Memory sharing](#memory-sharing-between-modes-ksm)) |
 | `RV_WEBUI` | `off` = no web admin page (use the terminal menu) |
@@ -167,10 +181,15 @@ To skip the form, add the answers to the command before the image name, for exam
 | `RV_IMAGE_UPDATE_HOURS` | hours between image checks (default `1`) |
 | `RV_IMAGE_UPDATE_MAX_HOURS` | restart for a new image after this many hours even with players on (default `6`) |
 | `RV_SWAP` | modes with Zero Wait at the first start, e.g. `solo,duos` (see [Zero Wait](#zero-wait-no-waiting-between-matches-linux)) |
+| `RV_ZEROWAIT` | `pairs` (default) or `spare`: the Zero Wait method at the first start |
+| `RV_ZEROWAIT_APPLY_MAX_MIN` | a method change waits this many minutes for every server to be empty (default `30`) |
+| `RV_SWAP_UPLOAD_WAIT_SEC` | server pairs: wait this long after the last match report was queued for the upload confirmation (default `20`) |
+| `RV_SWAP_ROUND_END_QUIET_SEC` | server pairs: swap this long after the round when no match reports are queued (default `6`) |
 | `RV_BOOT_NICE` | `off` = game servers start at the normal CPU priority (default: lowest until joinable) |
-| `RV_BOOT_WATCHDOG` | `off` = do not end a game server start that froze or stalled (default `on`) |
-| `RV_BOOT_FROZEN_SEC` | a start whose process is stopped this long is ended and started again (default `15`) |
+| `RV_BOOT_WATCHDOG` | `off` = do not end a game server that froze or stopped making progress (default `on`) |
+| `RV_BOOT_FROZEN_SEC` | a game server whose process is stopped this long is ended and started again (default `15`) |
 | `RV_BOOT_STALL_SEC` | a start whose log gets no new lines for this long is ended and started again (default `150`) |
+| `RV_RUN_STALL_SEC` | a joinable server whose game thread uses no CPU for this long is ended and started again (default `120`; `0` = off) |
 | `RV_WARM_SPARE_MIN_FREE_MB` | free memory a Zero Wait spare needs to start (default 2500) |
 | `RV_NODE_ID`, `RV_NODE_KEY` | move an existing registration to this machine |
 
@@ -279,6 +298,34 @@ a setting a new kit adds shows up without an image update. Some more settings th
 kit does not list are offered too (end-of-match screen time, storm size, frame cap, replication options,
 starting stats, held item fix, and the better bots' own switches below), and any other key already in a
 `Config.<mode>.ini` section is shown with its raw name.
+
+### Late joining and the new game modes
+
+With Server.dll 2026.10.25.0, a match takes late joiners until it reaches storm ring 3 instead of
+stopping at 10 real players. `JoinTakeoverMaxRing=3` sets that ring; 0 keeps joins open for the
+whole match. A match can fill every living bot body, up to its player target. To force a
+player-count limit, add `JoinTakeoverMaxPlayers=<n>` to the mode's `Config.<mode>.ini`; 0, the
+default, means no count limit. `JoinTakeover=0` turns late joining off. The ring limit still
+applies.
+
+Deathmatch and Possession run on an ordinary Solos server:
+
+- `Deathmatch=1` in the Solos config: a death respawns the player in the safe ring.
+  `DeathmatchSeconds` is the match length, 30 to 7200 seconds.
+- `Possession=1` in the Solos config: a death puts the player into a living bot's body, with the
+  bot's items, health and moves; the player keeps their own outfit and name. The two flags are
+  mutually exclusive.
+- The instance must advertise the mode to the backend. Add `"matchConfig": "deathmatch-solo"` or
+  `"matchConfig": "possession-solo"` to its entry in `ds-instances.json`, under
+  `server/Rumbleverse/Binaries/Win64/RVSupervisor/`.
+- The backend needs `RVCOZMO_DIRECT_MODES=1`.
+- Players reach the mode through matchmaking. The stock game mode screen has no Deathmatch or
+  Possession tile, and the in-game Servers tab and the launcher's server page do not queue these
+  two configs yet, so the player-facing selection is still to be added. For a test server,
+  `RequireMatchmadeJoin=false` in the mode's config allows a direct join with the game console.
+
+The container's `rv status` and `rv mode` list the five standard modes. A custom instance added to
+`ds-instances.json` is started by the kit supervisor but is not shown in that table.
 
 Default settings: the container turns on **the better bots** (`SweatyBots`) and the **held item fix**
 (`HeldItemFix`) in every mode's `Config.<mode>.ini` when it starts, but only where the setting is not in the
@@ -399,41 +446,64 @@ Without ntsync the server works the same way, using Wine's older method.
 ## Zero Wait: no waiting between matches (Linux)
 
 A server needs a minute or more to start its next match. With Zero Wait, players queue straight into
-the next match instead: a second server of the mode is already started and waiting in its lobby.
+the next match instead: a second server of the mode keeps the next match ready.
 
-**Server kit 2026.10.10.2 and newer** have this built in as the **warm spare**, and the container uses it
-as it is. Each battle royale mode with Zero Wait gets a second server, `<mode>-spare`, on the mode's port
-+ 100 (Solos 7877, Duos 7879, Trios 7880, Squads 7881), with the same `Config.<mode>.ini`. Both are
-ordinary game servers: each reports to the backend with its own port, and matchmaking sends players to
-whichever one is in its lobby. While one plays a match or restarts after it, the other takes the next
-players. Nothing is switched at the network level. Playground has no matches, so it has no spare.
+There are two ways to do this. The whole server uses one method, chosen by its operator.
 
-- The spare's port must be open to players like the mode's own port (provider firewall, port forward).
-  The installer opens 7877-7881/udp in firewalld or ufw.
-- A spare only starts with 2.5 GB of free memory (`RV_WARM_SPARE_MIN_FREE_MB` changes this). Once
-  started, it restarts after its matches like any server.
-- Switch it per mode with the **Zero Wait** switch on the web admin page, `rv swap on <mode>` /
-  `rv swap off <mode>`, or the **Warm spare server** setting. They all set `WarmSpare=true` or `false` in
-  `Config.<mode>.ini`. Off: the spare closes after its current match.
-- When a container first starts on such a kit, the modes that had Zero Wait before (or are listed in
-  `RV_SWAP`) keep it, and the other battle royale modes get `WarmSpare=false`.
-- `rv swap status` and the web page show each mode's server and its spare (port, state, players).
-  `rv logs <mode>-spare` shows the spare's log.
+| Method | Ports | Who switches |
+|---|---|---|
+| **Server pairs** (default for this release) | the mode's own port | this container |
+| **Warm spare** | the mode's port and its spare port (the mode's port + 100 by default) | the server kit and the backend |
+
+**Server pairs** start two game servers of the mode on the mode's own port, each in its own network
+namespace. Only one of them is connected to the backend at a time; the container forwards the public
+UDP port to the active one. A few seconds after a round ends, once Server.dll confirms that the
+match reports reached the backend (`[STATS] match reports posted`), the container switches the port
+to the second server, and the first one restarts and waits. The backend sees one server per mode the
+whole time. This method needs `Network=host`, the capabilities `NET_ADMIN SYS_ADMIN SYS_RESOURCE`,
+`SecurityLabelDisable=true` on SELinux hosts and `apparmor=unconfined` on AppArmor hosts (the
+installer adds both; the quadlet gets `PodmanArgs=--security-opt=apparmor=unconfined`, Docker:
+`--cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add SYS_RESOURCE --security-opt label=disable
+--security-opt apparmor=unconfined`), a default route, and IP
+forwarding on the host (`net.ipv4.ip_forward=1`). The installer, run as root, sets all of this up.
+If any of it is missing,
+the container uses the warm spare when the kit has it, and says so in the log and on the web page.
+
+**The warm spare** is the server kit's own method (kit 2026.10.10.1 and newer). Each battle royale
+mode gets a second server, `<mode>-spare`, on the mode's spare port, by default the mode's port + 100
+(Solos 7877, Duos 7879, Trios 7880, Squads 7881), with the same `Config.<mode>.ini`. Both are
+ordinary game servers: each reports to the backend with its own port, and matchmaking sends players
+to whichever one is in its lobby. Nothing is switched at the network level. The spare's port must be
+open to players like the mode's own port (provider firewall, port forward); the installer opens the
+spare ports of the modes with Zero Wait. A spare only starts with 2.5 GB of free memory
+(`RV_WARM_SPARE_MIN_FREE_MB` changes this).
+
+### Choosing the method
+
+- On the web admin page, use the **Zero Wait method** selector; in a terminal use
+  `rv swap method pairs|spare`.
+- On a server's first start the method comes from `RV_ZEROWAIT=pairs|spare`. The default for this
+  release is `pairs`; it can change to `spare` in a later release.
+- A change applies when every game server is empty, or after 30 minutes at most
+  (`RV_ZEROWAIT_APPLY_MAX_MIN`). The page and `rv swap status` show when a change is pending. The
+  container restarts to apply it, so it needs a restart policy (`Restart=always`,
+  `--restart=unless-stopped`).
+- Per mode, the **Zero Wait** switch on the web page, or `rv swap on|off <mode>`, chooses which
+  battle royale modes have it. Playground has no matches to wait between and is not offered.
+- `rv swap status` shows the method and each mode's two servers. `rv logs <mode>-spare` shows a warm
+  spare's log.
+
+In the warm spare method, the kit's **Warm spare server** setting works as before and sets
+`WarmSpare` in `Config.<mode>.ini`. In the server pairs method that setting is hidden, because the
+pair controller owns the choice.
 
 Every game server, spare or not, starts at the lowest CPU priority (nice 19) and gets the normal
 priority once it is joinable, so that a server starting next to a match does not slow the match down.
 This needs the `SYS_RESOURCE` capability (the installer always adds it); `RV_BOOT_NICE=off` turns it off.
 
-When a running container's server kit updates itself to one with the warm spare, the container restarts
-once nobody is playing (or after `RV_IMAGE_UPDATE_MAX_HOURS`) and comes back with warm spares.
-
-**Server kits before 2026.10.10.2** have no warm spare. On those the container runs Zero Wait modes as
-server pairs instead: both servers use the mode's own port, the waiting one runs in a network namespace
-with no route out, and a few seconds after the round is over they swap. Pairs need `Network=host`, the
-capabilities `NET_ADMIN SYS_ADMIN SYS_RESOURCE`, `SecurityLabelDisable=true` (Docker:
-`--cap-add NET_ADMIN --cap-add SYS_ADMIN --cap-add SYS_RESOURCE --security-opt apparmor=unconfined`) and
-IP forwarding on the host (`net.ipv4.ip_forward=1`); the installer, run as root, sets all of this up.
-Without them the modes run as single servers and the log says why.
+Existing servers that ran warm spares switch to server pairs on the first start of this image and
+keep the modes they had chosen. A server that asks for the warm spare on an older kit runs server
+pairs until a kit update brings the warm spare.
 
 ## Better bots (SweatyBots)
 
@@ -449,23 +519,65 @@ It is on by default, and off (`SweatyBots=false`) gives the plain game bots. The
 the rest of the feature switches, for turning one part off without turning the bots off:
 `SweatyBotsSafety` (the water guard and the water rescue), `SweatyBotsRescue` (a stuck bot, or one left
 outside the ring), `SweatyBotsErrands` (climbing to a rooftop's rare boxes when a bot has nothing to do),
-`SweatyBotsLaunchAim` (the cannon aims each bot at loot), `SweatyBotsBouncers` (the springboards) and
-`SweatyBotsProbe` (the bots' own evidence lines in the log).
+`SweatyBotsLaunchAim` (the cannon aims each bot at loot), `SweatyBotsBouncers` (the springboards),
+`SweatyBotsNavGeom`, `SweatyBotsNavGeomInstanced`, `SweatyBotsNavLinks` and `SweatyBotsNavNoWater`
+(the walk mesh on buildings, rocks, roof edges and out of the water), `SweatyBotsOwnInvoker` (mesh
+around a bot outside the ring), `SweatyBotsClimbStopPath` (the earlier climb behavior) and
+`SweatyBotsProbe` (the bots' own evidence lines in the log). The two build-job counts,
+`SweatyBotsNavJobs` and `SweatyBotsNavJobsBuild`, are there for a small VPS: a large value hitches a
+2-core host.
 
 ## Ports
 
-| Mode | Port |
+| Mode | Default port |
 |---|---|
 | Solos | 7777/udp |
 | Playground | 7778/udp |
 | Duos | 7779/udp |
 | Trios | 7780/udp |
 | Squads | 7781/udp |
-| Zero Wait spares (kit 2026.10.10.2+) | the mode's port + 100: 7877, 7879, 7880, 7881/udp |
+| Zero Wait warm spare method (kit 2026.10.10.2+) | the mode's spare port, by default its port + 100: 7877, 7879, 7880, 7881/udp |
 | Linux web admin page | 8080/tcp (only for you) |
 
-Only the modes you run need their port, and a spare's port only with Zero Wait on for that mode. Community servers must be reachable from the internet on these
+Only the modes you run need their port (every server's port, for a mode with several), and a spare's port only with the warm spare method and Zero Wait on for that mode. Community servers must be reachable from the internet on these
 ports; open them in your provider's firewall too.
+
+### Changing the game ports and running more servers (Linux)
+
+The Linux installer and container take the servers and their ports from the server kit's
+`ds-instances.json`. Five environment variables change them; with none set, the file keeps what it
+has (one server per mode on 7777-7781 on a new server). The server kit's own Windows setup takes
+the same choices as flags (`--count`, `--port-base`, `--ports`, `--spare-offset`, `--spare-ports`).
+
+- `RV_COUNTS=<mode>=<count>,...` runs several servers of a mode, for a mode with more players than
+  one match holds. `RV_COUNTS=solo=4` runs solo-01, solo-02, solo-03 and solo-04. Each is its own
+  server to matchmaking, on its own port and with its own warm spare, and all of them read the
+  mode's `Config.<mode>.ini`, so a setting changed there applies to every one. A lower count
+  removes the extra servers again.
+- `RV_PORT_BASE=<first port>` gives every server the next port, in the order solo, playground,
+  duos, trios, squads. For example, `RV_PORT_BASE=8000` gives 8000 to 8004 with one server each.
+- `RV_PORTS=<mode or server>=<port>,...` names a port per mode (its first server) or per server id
+  and wins over `RV_PORT_BASE`. For example, `RV_PORTS=solo=9000,solo-02=9001`.
+- `RV_SPARE_OFFSET=<n>` places every warm spare at its server's port + n.
+- `RV_SPARE_PORTS=<mode or server>=<port>,...` names a warm spare port per mode or server id and
+  wins over the offset.
+
+A server that is not named keeps the port it has, and an extra server of a mode takes the next free
+port above the others, with room for its spare. They work with the installer (`sudo RV_COUNTS=solo=4
+bash install.sh`, or the installer's own question) and as container variables (`-e RV_COUNTS=solo=4`),
+and `rv ports` shows the result. They are checked before anything is installed or started: each
+port must be 1-65535, and no two servers or spares may share a port or take one another instance in
+the file uses. The container writes the result into `ds-instances.json` before the supervisor starts.
+
+A moved server takes its warm spare along at the same distance; otherwise a spare is its server's
+port + the file's `warmSparePortOffset` (100 by default). So `RV_PORT_BASE=8000` on a standard kit
+gives spares 8100, 8102, 8103 and 8104; with the default ports they are 7877, 7879, 7880 and 7881.
+Server pairs (the Zero Wait method that switches one port between two servers) are for a mode with
+one server; a mode that runs several uses the warm spare method, which gives each server its own.
+
+A server behind NAT must forward the same UDP ports to it, main ports and warm spare ports alike.
+The installer, when run as root, opens the ports it will use in the local firewall (firewalld or
+ufw), but the provider's firewall or NAT rules are outside its reach.
 
 ---
 
@@ -488,17 +600,20 @@ sudo rm -rf /srv/rvserver          # deletes the server's files and registration
 ## Problems
 
 - **Linux: the server does not appear / stays offline.** Check the log: `sudo podman logs rvserver`.
-  Right after setup, the kit download takes a while. Check that UDP 7777-7781 is open in your
-  provider's firewall.
+  Right after setup, the kit download takes a while. Check that the game ports (UDP 7777-7781 by
+  default, or the ones you chose) are open in your provider's firewall.
 - **"SETUP STOPPED"**: the reason is on the same line. Fix it and run the setup again (Windows:
   `Setup-RVServer.bat`; Linux: the installer or the web setup form).
 - **Private server: setup code refused.** Codes are valid for 30 minutes; get a new one in the launcher.
 - **Not enough memory.** Switch modes off (web page, `rv mode <mode> off`, or rV Modes on Windows), or use
   memory sharing on Linux.
-- **A mode stays "starting" for minutes.** The container watches every start until the kit reports the
-  server joinable: a process stopped for 15 s, or a log with no new lines for 150 s, is ended so the
-  supervisor starts it again (a start that hangs usually never finishes). `RV_BOOT_FROZEN_SEC` and
-  `RV_BOOT_STALL_SEC` change the two times, `RV_BOOT_WATCHDOG=off` turns the watching off.
+- **A mode stays "starting" for minutes, or is up but nobody can join it.** The container watches
+  every game server for its whole life: a process stopped for 15 s, or a start whose log gets no new
+  lines for 150 s, is ended so the supervisor starts it again. After the kit reports the server
+  joinable, the engine's game thread must keep using CPU; a crash that leaves the process and its
+  keepalive heartbeat running is ended after 120 s without it. `RV_BOOT_FROZEN_SEC`,
+  `RV_BOOT_STALL_SEC` and `RV_RUN_STALL_SEC` change the three times, `RV_BOOT_WATCHDOG=off` turns
+  the watching off.
 
 Questions? Ask in the rVclient Discord.
 

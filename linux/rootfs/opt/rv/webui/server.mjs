@@ -53,7 +53,7 @@ function permFor(method, path) {
     if (path === '/api/logs') return 'servers.logs';
     if (path === '/api/audit') return 'audit.view';
     if (/^\/api\/instances\/[^/]+\/(start|stop|restart)$/.test(path) || path === '/api/restart-all' || /^\/api\/supervisor\//.test(path)) return 'servers.restart';
-    if (path === '/api/modes' || path === '/api/pairs') return 'servers.mode';
+    if (path === '/api/modes' || path === '/api/pairs' || path === '/api/zerowait') return 'servers.mode';
     if (method === 'POST' && /^\/api\/settings\//.test(path)) return 'servers.settings';
     if (path === '/api/node/update' || path === '/api/node/rollback') return 'servers.update';
     if (/^\/api\/team/.test(path)) return 'team';
@@ -74,7 +74,7 @@ function certificate(log) {
     return { cert, key };
 }
 
-export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = console.log }) {
+export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080, host, log = console.log }) {
     const handler = tls => async (req, res) => {
         const url = new URL(req.url, 'http://x');
         const { ip, secure } = clientOf(req, tls);
@@ -169,6 +169,10 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
                 did(`Zero Wait ${on === true ? 'on' : 'off'}`, String(mode));
                 return send(200, { success: true, message: ops.setPair(mode, on === true) });
             }
+            if (route === 'POST /api/zerowait') {
+                const { method } = await readBody(req);
+                return send(200, { success: true, message: ops.setZeroWaitMethod(method) });
+            }
             if (route === 'POST /api/modes') {
                 const { mode, on } = await readBody(req);
                 did(`mode ${on === true ? 'on' : 'off'}`, String(mode));
@@ -185,7 +189,8 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
             if (pm && req.method === 'POST') {
                 if (!isConfigured()) return fail(400, 'Finish the setup first.');
                 did(`${pm[1]} all servers (supervisor)`);
-                manager[pm[1]]().catch(e => log(`[rv] supervisor ${pm[1]} failed: ${e.message}`));
+                const sup = actions || manager;
+                sup[pm[1]]().catch(e => log(`[rv] supervisor ${pm[1]} failed: ${e.message}`));
                 return send(200, { success: true });
             }
             if (route === 'GET /api/logs') {
@@ -230,7 +235,8 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
                 const modes = Array.isArray(b.modes) ? b.modes.filter(m => MODES.some(x => x.key === m)) : [];
                 did('start setup', String(b.edition || ''), modes.join(','));
                 startSetup({ edition: b.edition, setupCode: String(b.setupCode || '').trim(), contact: String(b.contact || '').trim(),
-                    name: String(b.name || '').trim().slice(0, 60), modes, publicIp: String(b.publicIp || '').trim(), region: String(b.region || '').trim(),
+                    name: String(b.name || '').trim().slice(0, 60), modes, publicIp: String(b.publicIp || '').trim(),
+                    publicIps: String(b.publicIps || '').trim(), region: String(b.region || '').trim(),
                     nodeId: String(b.nodeId || '').trim(), nodeKey: String(b.nodeKey || '').trim() });
                 return send(200, { success: true });
             }
@@ -241,7 +247,7 @@ export function startWebUi({ manager, setupJob, startSetup, port = 8080, log = c
     };
 
     auth.ensureLocalKey();
-    const bind = process.env.RV_WEBUI_BIND || '127.0.0.1';
+    const bind = host || process.env.RV_WEBUI_BIND || '127.0.0.1';
     const servers = [http.createServer(handler(false))];
     servers[0].listen(port, bind, () => log(`[rv] admin panel on http://${bind}:${port}${bind === '127.0.0.1' ? ' (this machine only - see README: Securing the admin panel)' : ''}`));
     if (/^(1|on|yes|true)$/i.test(process.env.RV_WEBUI_PUBLIC || '')) {
