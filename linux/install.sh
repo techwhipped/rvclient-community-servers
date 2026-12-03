@@ -185,6 +185,7 @@ DEF_DATA="$HOME/rvserver"; [ "$IS_ROOT" = 1 ] && DEF_DATA="/srv/rvserver"
 ask "Folder for the server (about 25 GB)" "$DEF_DATA" "${RV_DATA_DIR:-}"
 DATA="${REPLY/#\~/$HOME}"
 mkdir -p "$DATA"
+chmod 700 "$DATA"   # the box's keys live in here (registration key, admin token, server secrets): root only, like Windows' administrators-only state file
 DATA="$(readlink -f "$DATA")"
 FREE_GB=$(( $(df -Pk "$DATA" | awk 'NR==2 {print $4}') / 1048576 ))
 [ "$FREE_GB" -ge 25 ] || warn "Only ${FREE_GB} GB free there - about 25 GB is needed."

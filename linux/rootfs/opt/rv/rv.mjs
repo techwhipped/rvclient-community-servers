@@ -10,7 +10,7 @@
 import net from 'node:net';
 import { rmSync, chmodSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
-import { ensureDirs, isConfigured, readState, updateState, MODES, setKitWarmSpare, applyPortOverrideFromEnv } from './lib.mjs';
+import { ensureDirs, isConfigured, readState, updateState, MODES, setKitWarmSpare, applyPortOverrideFromEnv, protectSecrets } from './lib.mjs';
 import { runSetup, optionsFromEnv, detectPublicIp, REGIONS } from './setup.mjs';
 import { createManager } from './manager.mjs';
 import { CONTROL_SOCK, applySettingDefaults, admin, control } from './ops.mjs';
@@ -129,6 +129,7 @@ async function run() {
     }
 
     async function startServers() {
+        protectSecrets();   // the kit / setup may have just written ds-instances.json and the Config inis
         const ports = applyPortOverrideFromEnv(msg => log(`[ports] ${msg}`));
         if (ports) log(`[ports] ${ports.servers.map(x => `${x.id} ${x.port}${x.sparePort !== undefined ? ` (spare ${x.sparePort})` : ''}`).join(', ')}`);
         const p = zeroWaitPlan();

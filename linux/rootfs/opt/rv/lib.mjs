@@ -1,5 +1,5 @@
 // Shared paths and helpers for the entrypoint, setup and web UI.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, readlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, readlinkSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { resolveBoxPorts } from './box-ports.mjs';
 
@@ -29,6 +29,18 @@ export const MODES = [
 
 export function ensureDirs() {
     for (const d of [DATA, STATE_DIR, LOGS]) mkdirSync(d, { recursive: true });
+    protectSecrets();
+}
+// The box's secrets (12-03, like Windows' setup-state.json for administrators only): the registration key (state,
+// ds-instances.json "node"), the supervisor's admin token, each server's heartbeat Secret= (Config.<mode>.ini) and the
+// panel logins. Everything here runs as root, so the data folder is root-only - the kit rewriting a file with default
+// permissions can't expose it - and the key files themselves are owner-only too. Run at every start.
+export function protectSecrets() {
+    const tighten = (p, mode) => { try { if (existsSync(p)) chmodSync(p, mode); } catch { /* read-only mount: skip */ } };
+    tighten(DATA, 0o700);
+    tighten(STATE_DIR, 0o700);
+    tighten(INSTANCES, 0o600);
+    try { for (const f of readdirSync(WIN64)) if (/^Config\..*\.ini$/i.test(f)) tighten(join(WIN64, f), 0o600); } catch { /* not set up yet */ }
 }
 
 export function readJson(file, fallback = null) {

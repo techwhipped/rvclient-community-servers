@@ -1082,6 +1082,9 @@ function boxCard(n) {
   if (can('servers.remove') && n.status !== 'denied' && n.owner !== 'private') danger.push(nodeItem('remove', 'Remove box...', 'trash', 'danger'));
   if (more.length && danger.length) more.push('<hr>');
   more.push(...danger);
+  const boxOk = h => /data-act="cmd"/.test(h) && /data-type="(restart|restart-all|mode|update|rollback)"/.test(h);
+  more.splice(0, more.length, ...more.filter(boxOk));
+  main.splice(0, main.length, ...main.filter(boxOk));
   const moreMenu = more.length ? `<div class="menu"><button class="btn sm" data-menu aria-haspopup="true" aria-label="More actions">${ic('more')} More</button>
     <div class="menu-list" role="menu">${more.join('')}</div></div>` : '';
   const kind = n.owner === 'community' ? (n.official ? '<span class="badge accent">Official · community setup</span>' : '<span class="badge outline">Community</span>')
