@@ -11,12 +11,13 @@ import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MODES, readState, isConfigured, STATE_DIR } from '../lib.mjs';
 import { REGIONS, detectPublicIp, measureRegions } from '../setup.mjs';
 import * as ops from '../ops.mjs';
 import * as auth from './auth.mjs';
 
-const PAGE = new URL('./index.html', import.meta.url).pathname;
+const PAGE = fileURLToPath(new URL('./index.html', import.meta.url));   // a real path on Linux and Windows
 const COOKIE = 'rvsess';
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
@@ -221,15 +222,17 @@ export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080
                 did('left the server list', readState().leftNode || '');
                 return send(200, { success: true, message });
             }
-            if (route === 'GET /api/ports') return send(200, ops.portsInfo());
+            if (route === 'GET /api/ports') return send(200, await ops.portsInfo());   // async on Windows (asks the supervisor)
             if (route === 'POST /api/ports') {
                 // Servers per mode and their ports (12-03). Saved, then applied now (restarts every server) or at the next start.
                 const b = await readBody(req);
-                const r = ops.savePorts({ counts: b.counts, ports: b.ports, sparePorts: b.sparePorts });
-                did('ports and servers', '', `${r.choice.counts || '-'} | ${r.choice.ports || '-'}${r.choice.sparePorts ? ' | spares ' + r.choice.sparePorts : ''}${b.applyNow ? ' (applied now)' : ''}`);
+                const r = await ops.savePorts({ counts: b.counts, ports: b.ports, sparePorts: b.sparePorts });
+                const ch = r.choice || {};   // Windows: no saved choice - the kit moves each server itself (r.message)
+                did('ports and servers', '', r.choice ? `${ch.counts || '-'} | ${ch.ports || '-'}${ch.sparePorts ? ' | spares ' + ch.sparePorts : ''}${b.applyNow ? ' (applied now)' : ''}`
+                    : JSON.stringify({ counts: b.counts, ports: b.ports, sparePorts: b.sparePorts }).slice(0, 300));
                 if (b.applyNow && actions?.applyPorts) actions.applyPorts().catch(e => log(`[rv] applying ports failed: ${e.message}`));
-                return send(200, { success: true, servers: r.servers, message: b.applyNow ? 'Saved - every server restarts on its new port now.'
-                    : 'Saved - the servers use these ports when the box next starts (or save again with "Apply now").' });
+                return send(200, { success: true, servers: r.servers, message: r.message || (b.applyNow ? 'Saved - every server restarts on its new port now.'
+                    : 'Saved - the servers use these ports when the box next starts (or save again with "Apply now").') });
             }
             if (route === 'POST /api/zerowait') {
                 const { method } = await readBody(req);
