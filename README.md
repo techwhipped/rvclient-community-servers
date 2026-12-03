@@ -290,24 +290,64 @@ seconds (`RV_REFRESH=10 rvmodes` changes that, `RV_REFRESH=0` turns it off; `NO_
 
 Or single commands, `rvmodes <command>`:
 
+**Status**
+
 ```sh
-rvmodes status                       # modes, players, memory, addresses
-rvmodes watch                        # the same, live, until a key is pressed
-rvmodes node                         # review status, server kit version
+rvmodes status                       # modes, players, memory, supervisor, addresses
+rvmodes watch [seconds]              # the same, refreshing itself (every 5 s) until a key is pressed
+rvmodes node                         # your server as the backend sees it (review status, versions)
 rvmodes ip                           # the address players join (IN USE), IPv4 / IPv6, private network
+rvmodes logs solo 100                # last lines of a log: supervisor | setup | a mode | a server | ...-spare
+```
+
+**Modes and servers**
+
+```sh
 rvmodes mode duos on                 # switch a mode on or off
-rvmodes restart solo                 # restart / stop / start a mode, or one server (solo-02, custom-01)
+rvmodes restart solo                 # start / stop / restart a mode, or one server (solo-02, custom-01)
+rvmodes restart-all                  # restart every running mode
+rvmodes supervisor stop              # all game servers at once: start | stop | restart (stop keeps them down)
 rvmodes settings solo                # a mode's settings (changed ones highlighted)
-rvmodes set solo SpawnBot 40         # change one - empty servers of the mode restart at once
-rvmodes ports                        # the servers and their UDP ports (rvmodes ports ... --now to change)
-rvmodes custom stop custom-01        # custom-match servers: servers 0-4 | stop | start | restart
-rvmodes flex on                      # team modes share one server; flex stop | start | restart
-rvmodes protect                      # DDoS protection: status and the steps (see below)
+rvmodes set solo SpawnBot 40         # change one (--restart / --no-restart); empty servers restart at once
+```
+
+**Ports, custom matches, team modes, Zero Wait**
+
+```sh
+rvmodes ports                        # the servers and UDP ports this box uses
+rvmodes ports servers solo 2 --now   # servers per mode (1-8); also: port <server> <port>, spare <server> <port>
+rvmodes custom                       # custom matches on this box
+rvmodes custom servers 2             # how many custom-match servers: 0-4 or auto
+rvmodes custom stop custom-01        # stop | start | restart one custom-match server (stays stopped until start)
+rvmodes custom hidden on             # also: allow name1,name2 | end <server>
+rvmodes flex on                      # Duos / Trios / Squads share one server; flex stop | start | restart [server]
+rvmodes swap status                  # Zero Wait: swap method pairs|spare, swap on|off <mode>, swap restart <mode>
+```
+
+**DDoS protection (your own X4B, see [below](#your-own-ddos-protection-with-x4b-windows-and-linux))**
+
+```sh
+rvmodes protect                      # status and the steps
+rvmodes x4b-tunnel install ./tunnel.sh   # X4B's tunnel script: run now and at every boot (keep it private)
+rvmodes x4b-tunnel status            # the tunnel interfaces and the last log lines; also: merge | remove
+rvmodes protect x4b <protected IP>   # switch to X4B (waits until no server has a player; --now at once)
+rvmodes protect off                  # back to your own address (--now at once)
+```
+
+**Updates, sign-in, leaving**
+
+```sh
 rvmodes update                       # install the newest server kit
-rvmodes logs solo 100                # last lines of a log
+rvmodes rollback                     # go back one server kit version
+rvmodes owner-password               # the web page owner's one-time password (once)
+rvmodes reset-owner                  # remove the owner's login, issue a new one-time password
+rvmodes setup                        # first-time setup in the terminal
 rvmodes leave                        # remove from the server list (before deleting)
+rvmodes app                          # the rV Modes desktop app (on a machine with a desktop)
 rvmodes help                         # every command
 ```
+
+`NO_COLOR=1` plain text, `RV_ASCII=1` plain symbols, `RV_REFRESH=<seconds>` menu refresh (0 = off).
 
 Every change made in the terminal shows up in the web page's audit log too.
 
