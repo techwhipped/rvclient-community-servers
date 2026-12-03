@@ -40,6 +40,7 @@ function startControlSocket(manager, setupJob, hooks) {
                 const { command, method } = JSON.parse(data || '{}');
                 if (command === 'state') return reply({ success: true, state: manager.state(), setup: { running: setupJob.running, error: setupJob.error } });
                 if (command === 'zero-wait-method') return reply({ success: true, message: setMethod(method) });
+                if (command === 'restart-when-empty') return reply({ success: true, message: hooks.restartWhenEmpty(String(method || 'restart requested')) });
                 if (!['start', 'stop', 'restart', 'restart-all', 'apply-ports'].includes(command)) return reply({ success: false, error: 'unknown command' });
                 if (!isConfigured()) return reply({ success: false, error: 'The server is not set up yet.' });
                 if (command === 'restart-all') return reply({ success: true, restarted: await hooks.restartAll() });
@@ -226,6 +227,7 @@ async function run() {
     }
 
     // Supervisor commands from the web page and the control socket, with the pair servers included.
+    let restartWhenEmptyTimer = null;   // hooks.restartWhenEmpty (flex switch)
     const hooks = {
         async start() {
             await manager.start();
@@ -238,6 +240,22 @@ async function run() {
         async restart() {
             await manager.restart();
             if (activeKind() === 'pairs') await ensurePairs();
+        },
+        // The kit restarts its own supervisor only on Windows (restartSelf). Here the same rule (12-03): once every server
+        // is empty - a match is never ended for it - or after 3 h at the latest. Used by the flex switch.
+        restartWhenEmpty(reason = 'restart requested') {
+            if (restartWhenEmptyTimer) return 'a restart is already waiting for every server to be empty';
+            const since = Date.now();
+            const check = async () => {
+                let busy = 0;
+                try { busy = ((await admin('/instances')).instances || []).reduce((n, i) => n + (Number(i.players) || 0), 0); } catch { busy = 0; }
+                if (busy > 0 && Date.now() - since < 3 * 3600 * 1000) { restartWhenEmptyTimer = setTimeout(check, 20000); return; }
+                restartWhenEmptyTimer = null;
+                log(`[supervisor] restarting - ${reason}${busy ? ' (3 h waited, players still on)' : ''}`);
+                try { await hooks.restart(); } catch (e) { log(`[supervisor] restart failed: ${e.message}`); }
+            };
+            restartWhenEmptyTimer = setTimeout(check, 1000);
+            return 'the servers restart once every one is empty (now, if nobody is playing)';
         },
         // Ports & servers from the admin page, now: rewrite ds-instances.json the way every start does, then
         // restart the supervisor (and the pairs) so each server comes back on its port. Ends matches in progress.

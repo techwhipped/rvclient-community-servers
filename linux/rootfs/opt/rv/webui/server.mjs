@@ -195,7 +195,7 @@ export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080
             if (route === 'GET /api/flex') return send(200, await ops.admin('/flex'));
             if (route === 'POST /api/flex') {
                 const { on } = await readBody(req);
-                const r = await ops.admin('/flex', 'POST', { on: on === true });
+                const r = await ops.setFlex(on === true);
                 did('team modes share one server', on ? 'on' : 'off');
                 return send(200, { success: true, message: r.message || `Team modes share one server: ${on ? 'on' : 'off'}` });
             }

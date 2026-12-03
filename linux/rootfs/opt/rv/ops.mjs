@@ -183,6 +183,18 @@ export function control(command, extra = {}) {
     });
 }
 
+// "Team modes share one server" (12-03): the kit switches it, then restarts its supervisor once the box is empty - on
+// Windows by itself; here the container's main process does that restart (control 'restart-when-empty').
+export async function setFlex(on) {
+    const r = await admin('/flex', 'POST', { on: on === true });
+    let message = r.message || `team modes share one server: ${on ? 'on' : 'off'}`;
+    if (/applies when the supervisor next starts/.test(message)) {
+        const c = await control('restart-when-empty', { method: `flex server switched ${on ? 'on' : 'off'}` });
+        message = `Team modes share one server: ${on ? 'on' : 'off'} - ${c.message}`;
+    }
+    return { ...r, message: message[0].toUpperCase() + message.slice(1) };
+}
+
 // ---- status ----
 // The owner's choice of modes. (With server pairs the main supervisor reads modes.main.json, derived from it.)
 function modesFile() { return join(SUP_DIR, 'modes.json'); }
@@ -262,6 +274,14 @@ const resolveTarget = target => {
 
 export async function instanceAction(target, action) {
     if (!['start', 'stop', 'restart'].includes(action)) throw new Error('action must be start, stop or restart');
+    if (!serverTarget(target)) {
+        // The custom-match servers (custom-01), the team-modes server and warm spares (12-03): not a mode or a mode's
+        // numbered server, so by their own id as the supervisor lists them.
+        const list = ((await admin('/instances').catch(() => ({}))).instances || []);
+        const i = list.find(x => x.id === String(target));
+        if (!i) throw new Error(`Unknown mode or server "${target}" (solo, playground, duos, trios, squads, or a server id: ${list.map(x => x.id).join(', ')}).`);
+        return admin(`/instances/${i.id}/${action}`, 'POST');
+    }
     const { mode, ids } = resolveTarget(target);
     if ((readState().pairedModes || []).includes(mode.key)) {
         if (action === 'restart' && restartActive(mode.key)) return { success: true, message: 'restarting the active server of the pair (the waiting one takes over)' };

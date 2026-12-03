@@ -121,27 +121,48 @@ async function portsCommand(args) {
     if (!now) return console.log('Applies when the box next starts - or run it again with --now (every server restarts).');
     await ops.control('apply-ports'); console.log('Applied - every server restarts on its port now.');
 }
+// Custom-match and flex servers, one line each, and Stop / Start / Restart for one of them (12-03). A server stopped
+// on purpose stays stopped (the kit no longer starts it again by itself) until Start.
+const serverLine = i => `  ${i.id.padEnd(14)} port ${String(i.port ?? '-').padEnd(6)} ${i.running ? (i.want === 'stopped' ? 'stopping' : 'running') : i.want === 'running' ? 'starting' : i.held ? 'stopped (stays stopped until: start)' : 'stopped'}${i.players ? `  ${i.players} player(s)` : ''}`;
+async function serversOf(pick) { return ((await ops.admin('/instances')).instances || []).filter(pick); }
+async function serverAction(action, id, list, what) {
+    if (!['start', 'stop', 'restart'].includes(action)) return false;
+    const i = list.find(x => x.id === id) || (!id && list.length === 1 ? list[0] : null);
+    if (!i) throw new Error(`usage: rv ${what} ${action} <server> - one of: ${list.map(x => x.id).join(', ') || '(none on this box)'}`);
+    await ops.admin(`/instances/${i.id}/${action}`, 'POST'); term(`${action} server`, i.id);
+    console.log(action === 'stop' ? `Stopped ${i.id} - it stays stopped until: rv ${what} start ${i.id}` : `${action === 'start' ? 'Starting' : 'Restarting'} ${i.id}.`);
+    return true;
+}
 async function customCommand(args) {
     const [what, value] = args;
+    if (await serverAction(what, value, await serversOf(i => i.custom), 'custom')) return;
     if (!what) {
         const r = await ops.admin('/custom');
         console.log(`Custom-match servers: ${r.configured === null ? `backend default (${r.backendDefault})` : r.count}${r.hidden ? ' - hidden from the public list' : ''}`);
         if (r.hidden) console.log(`Accounts that can start matches: ${(r.allow || []).join(', ') || '(none)'}`);
+        for (const i of await serversOf(i => i.custom)) console.log(serverLine(i));
         for (const m of r.live || []) console.log(`  ${m.instance}  code ${m.code}  ${m.mode || ''}  ${m.players || 0} player(s)  ${m.started ? 'in its match' : 'waiting'}${m.host ? `  by ${m.host}` : ''}`);
-        return console.log('Change: rv custom servers <0-4|auto> | hidden on|off | allow name1,name2 | end <instance>');
+        return console.log('Change: rv custom servers <0-4|auto> | hidden on|off | allow name1,name2 | end <instance> | stop|start|restart <server>');
     }
     if (what === 'end') { const r = await ops.admin('/custom/end', 'POST', { instance: String(value || '') }); term('end custom match', String(value || ''));
         return console.log(r.ended?.length ? `Ended: ${r.ended.join(', ')}` : 'No custom match was running there.'); }
     const body = what === 'servers' ? { count: value === 'auto' ? null : Number(value) } : what === 'hidden' ? { hidden: value === 'on' }
         : what === 'allow' ? { allow: String(value || '').split(',').map(x => x.trim()).filter(Boolean) } : null;
-    if (!body) throw new Error('usage: rv custom [servers <0-4|auto> | hidden on|off | allow name1,name2 | end <instance>]');
+    if (!body) throw new Error('usage: rv custom [servers <0-4|auto> | hidden on|off | allow name1,name2 | end <instance> | stop|start|restart <server>]');
     const r = await ops.admin('/custom', 'POST', body); term('custom matches', '', `${what} ${value ?? ''} - terminal (rv)`);
     console.log(`Custom matches: ${r.count} server(s)${r.hidden ? ', hidden from the public list' : ''}.`);
 }
 async function flexCommand(args) {
-    if (!args[0]) { const r = await ops.admin('/flex'); return console.log(`Team modes share one server: ${r.on ? 'ON' : 'off'}${r.configured === null ? ` (backend default: ${r.backendDefault ? 'on' : 'off'})` : ''} - modes ${(r.modes || []).join(', ')}. Change: rv flex on|off`); }
-    if (!['on', 'off'].includes(args[0])) throw new Error('usage: rv flex [on|off]');
-    const r = await ops.admin('/flex', 'POST', { on: args[0] === 'on' }); term('team modes share one server', args[0]);
+    const flexServers = () => serversOf(i => i.flex || i.id === 'flex-02');
+    if (await serverAction(args[0], args[1], await flexServers(), 'flex')) return;
+    if (!args[0]) {
+        const r = await ops.admin('/flex');
+        console.log(`Team modes share one server: ${r.on ? 'ON' : 'off'}${r.configured === null ? ` (backend default: ${r.backendDefault ? 'on' : 'off'})` : ''} - modes ${(r.modes || []).join(', ')}.`);
+        if (r.on) for (const i of await flexServers()) console.log(serverLine(i));
+        return console.log('Change: rv flex on|off | stop|start|restart [server]');
+    }
+    if (!['on', 'off'].includes(args[0])) throw new Error('usage: rv flex [on|off | stop|start|restart [server]]');
+    const r = await ops.setFlex(args[0] === 'on'); term('team modes share one server', args[0]);
     console.log(r.message || `Team modes share one server: ${args[0]}`);
 }
 
@@ -293,7 +314,8 @@ export async function menu() {
                 }
                 case 'd': {
                     await customCommand([]);
-                    const w = (await ask('s) servers   h) hide on/off   a) allowed accounts   e) end a match   empty) back: ')).toLowerCase();
+                    const w = (await ask('s) servers   h) hide on/off   a) allowed accounts   e) end a match   x) stop / start a server   empty) back: ')).toLowerCase();
+                    if (w === 'x') { const act = (await ask('stop / start / restart: ')).toLowerCase(); return customCommand([act, await ask('Server (e.g. custom-01): ')]); }
                     if (w === 's') return customCommand(['servers', await ask('Custom-match servers (0-4 or auto): ')]);
                     if (w === 'h') return customCommand(['hidden', (await ask('Hide from the public list? (on/off): ')).toLowerCase()]);
                     if (w === 'a') return customCommand(['allow', await ask('Account names, comma separated: ')]);
@@ -302,7 +324,8 @@ export async function menu() {
                 }
                 case 'e': {
                     await flexCommand([]);
-                    const w = (await ask('on / off (empty = back): ')).toLowerCase();
+                    const w = (await ask('on / off / stop / start / restart (empty = back): ')).toLowerCase();
+                    if (['stop', 'start', 'restart'].includes(w)) return flexCommand([w, await ask('Server (empty = the flex server): ')]);
                     return ['on', 'off'].includes(w) ? flexCommand([w]) : undefined;
                 }
                 case 'f': {

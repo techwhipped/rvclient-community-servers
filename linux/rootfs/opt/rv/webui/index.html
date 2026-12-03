@@ -1717,8 +1717,31 @@ async function portsDialog() {
 }
 // Custom matches (12-03, Windows RV Modes' Custom matches window): how many custom-match servers this box runs, whether its
 // custom server is hidden from the public list (then only the named accounts start matches), and the live ones with End match.
+// Custom-match and flex servers: Stop / Start / Restart each one (12-03). A server stopped here stays stopped - the kit
+// no longer starts it again by itself - until Start.
+function serverRowsHtml(list) {
+  return list.map(i => {
+    const on = i.running || i.want === 'running';
+    const state = i.running ? (i.want === 'stopped' ? 'stopping' : `running${i.heartbeat ? '' : ' (starting)'}`) : i.want === 'running' ? 'starting' : i.held ? 'stopped - stays stopped until Start' : 'stopped';
+    const acts = !can('servers.restart') ? '' : on
+      ? `<button class="btn sm" data-sa="restart" data-id="${esc(i.id)}">Restart</button> <button class="btn sm danger" data-sa="stop" data-id="${esc(i.id)}">Stop</button>`
+      : `<button class="btn sm primary" data-sa="start" data-id="${esc(i.id)}">Start</button>`;
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
+      <span class="small"><b class="mono">${esc(i.id)}</b> · port ${Number(i.port) || '-'} · ${esc(state)}${i.players ? ` · ${Number(i.players)} player${i.players === 1 ? '' : 's'}` : ''}</span><span style="white-space:nowrap">${acts}</span></div>`;
+  }).join('');
+}
+function wireServerRows(back, reopen) {
+  back.querySelectorAll('[data-sa]').forEach(b => b.onclick = async () => {
+    const { sa, id } = b.dataset;
+    if (sa === 'stop' && !await dialog({ title: `Stop ${id}?`, message: 'Anyone on it is sent back to the menu. It stays stopped until you press Start.', confirm: 'Stop', danger: true, icon: 'power' })) return;
+    b.disabled = true;
+    try { await post(`/api/instances/${id}/${sa}`); toast(`${sa === 'stop' ? 'Stopped' : sa === 'start' ? 'Starting' : 'Restarting'} ${id}`); setTimeout(async () => { await refresh(true); reopen(); }, 1500); }
+    catch (e) { b.disabled = false; toast(e.message, true); }
+  });
+}
 async function customDialog() {
   let r; try { r = await get('/api/custom'); } catch (e) { return toast(e.message, true); }
+  const servers = serverRowsHtml((st?.instances || []).filter(i => i.custom));
   const live = (r.live || []).map(m => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
       <span class="small"><b class="mono">${esc(m.instance)}</b> · code <span class="mono">${esc(m.code || '-')}</span> · ${esc(m.mode || '')} · ${Number(m.players) || 0} player${Number(m.players) === 1 ? '' : 's'} · ${m.started ? 'in its match' : 'waiting for players'}${m.host ? ` · by ${esc(m.host)}` : ''}</span>
       ${can('servers.restart') ? `<button class="btn sm danger" data-end="${esc(m.instance)}">End match</button>` : ''}</div>`).join('');
@@ -1735,12 +1758,14 @@ async function customDialog() {
       <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="cm-hidden" ${r.hidden ? 'checked' : ''}> Hide it from the public list - only the accounts below can start matches on it</label>
       <label class="field" style="margin-top:10px"><span>Accounts that can start matches while hidden (rVclient account names, one per line)</span><textarea id="cm-allow" rows="4" style="height:auto;padding:8px 11px">${esc((r.allow || []).join('\n'))}</textarea></label>
       <p class="small dim">Anyone can still JOIN a match there with its invite code - share it with your players.</p>
+      <h4 style="margin:16px 0 4px">Custom-match servers</h4>${servers || '<p class="small dim">None on this box - set how many above and Save.</p>'}
       <h4 style="margin:16px 0 4px">Running now</h4>${live || '<p class="small dim">No custom match is running on this box.</p>'}</div>
     <div class="modal-acts"><button class="btn ghost" data-x>Close</button>${can('servers.settings') ? '<button class="btn primary" data-ok>Save</button>' : ''}</div></div>`;
   const close = () => { back.remove(); document.removeEventListener('keydown', key); };
   const key = e => { if (e.key === 'Escape') close(); };
   back.addEventListener('mousedown', e => { if (e.target === back) close(); });
   back.querySelector('[data-x]').onclick = close;
+  wireServerRows(back, () => { close(); customDialog(); });
   back.querySelectorAll('[data-end]').forEach(b => b.onclick = async () => {
     if (!await dialog({ title: `End the custom match on ${b.dataset.end}?`, message: 'Its players are sent back to the menu.', confirm: 'End match', danger: true, icon: 'power' })) return;
     try { const res = await post('/api/custom/end', { instance: b.dataset.end }); toast(res.message); close(); customDialog(); } catch (e) { toast(e.message, true); }
@@ -1759,9 +1784,24 @@ async function customDialog() {
 async function flexDialog() {
   let r; try { r = await get('/api/flex'); } catch (e) { return toast(e.message, true); }
   const on = !!r.on;
-  const msg = `Duos, Trios and Squads then run on one server (${esc(r.server || 'the Duos server')}) that takes whichever team size the next match needs - fewer servers and less RAM on a quiet box. It is ${on ? 'ON' : 'OFF'} now${r.configured === null ? ` (backend default: ${r.backendDefault ? 'on' : 'off'})` : ''}. The change applies once this box's servers are empty.`;
-  if (await dialog({ title: `Team modes share one server: switch ${on ? 'off' : 'on'}?`, message: msg, confirm: on ? 'Switch off' : 'Switch on', icon: 'pad' }))
-    done(post('/api/flex', { on: !on }), `Team modes share one server: ${on ? 'off' : 'on'}`);
+  const msg = `Duos, Trios and Squads then run on one server (${esc(r.server || 'the Duos server')}) that takes whichever team size the next match needs - fewer servers and less RAM on a quiet box. It is <b>${on ? 'ON' : 'OFF'}</b> now${r.configured === null ? ` (backend default: ${r.backendDefault ? 'on' : 'off'})` : ''}. The change applies once this box's servers are empty.`;
+  // The flex server(s): flex-01 (the shared team-mode server) and flex-02 (the second one the backend asks for when busy).
+  const servers = on ? serverRowsHtml((st?.instances || []).filter(i => i.flex || i.id === 'flex-02')) : '';
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="fxt">
+    <div class="m-head"><div class="m-ic">${ic('pad')}</div><div class="grow"><h3 id="fxt">Team modes share one server</h3><p>${msg}</p></div></div>
+    <div class="notes" style="max-height:56vh">${on ? `<h4 style="margin:4px 0">Flex servers</h4>${servers || '<p class="small dim">No flex server yet - it starts with the next team-mode server start.</p>'}` : '<p class="small dim">Off: Duos, Trios and Squads each run their own server (Servers page).</p>'}</div>
+    <div class="modal-acts"><button class="btn ghost" data-x>Close</button>${can('servers.settings') ? `<button class="btn primary" data-ok>${on ? 'Switch off' : 'Switch on'}</button>` : ''}</div></div>`;
+  const close = () => { back.remove(); document.removeEventListener('keydown', key); };
+  const key = e => { if (e.key === 'Escape') close(); };
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  back.querySelector('[data-x]').onclick = close;
+  wireServerRows(back, () => { close(); flexDialog(); });
+  const ok = back.querySelector('[data-ok]');
+  if (ok) ok.onclick = () => { close(); done(post('/api/flex', { on: !on }), `Team modes share one server: ${on ? 'off' : 'on'}`); };
+  document.addEventListener('keydown', key);
+  document.body.appendChild(back);
 }
 // A server's settings, in the panel's settings dialog.
 async function settingsDialog(instance) {
