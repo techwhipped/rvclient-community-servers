@@ -14,7 +14,10 @@ export const AUTH_FILE = join(STATE_DIR, 'webui.json');
 export const LOGS = join(DATA, 'logs');
 export const SETUP_LOG = join(LOGS, 'setup.log');
 export const GAME_EXE = 'RumbleverseClient-Win64-Shipping.exe';
-export const DEFAULT_BACKEND = 'http://185.150.190.30:9977';
+// The backend's public address (12-03): the old http://185.150.190.30:9977 no longer answers (null-routed since late
+// November); boxes set up before keep it in their state, so oldBackend() moves them to this one.
+export const DEFAULT_BACKEND = 'https://game.rvclient.com';
+export const oldBackend = b => /185\.150\.190\.30/.test(String(b || ''));
 
 export const MODES = [
     { key: 'solo', id: 'solo-01', port: 7777, label: 'Solos' },

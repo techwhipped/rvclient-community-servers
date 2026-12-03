@@ -292,7 +292,7 @@ export async function runSetup(input, log) {
     ensureDirs();
     const say = msg => { const line = `${new Date().toISOString()} ${msg}`; log(msg); try { appendFileSync(SETUP_LOG, line + '\n'); } catch { /* ignore */ } };
     const opts = { ...input };
-    opts.backend = opts.backend || readState().backend || DEFAULT_BACKEND;
+    opts.backend = [opts.backend, readState().backend].find(b => b && !/185\.150\.190\.30/.test(b)) || DEFAULT_BACKEND;
     if (!['private', 'community', 'official'].includes(opts.edition)) throw new Error('Edition must be "private", "community" or "official".');
     // official (rVclient team boxes): always the box's existing registration (node id + key from the panel or the old box),
     // never a new sign-up - the backend knows the node as official and offers it the team's server kits.

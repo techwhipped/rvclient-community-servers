@@ -115,9 +115,13 @@ export function settingInfo() {
     const out = {};
     for (const k of kitSettings()) {
         if (!k || !/^\w+$/.test(k.key || '')) continue;
-        out[`Game Settings/${k.key}`] = k.type === 'bool'
-            ? { label: String(k.label || k.key), type: 'bool', help: String(k.help || ''), brOnly: !!k.brOnly }
-            : { label: String(k.label || k.key), type: 'int', min: Number(k.min) || 0, max: Number.isFinite(Number(k.max)) ? Number(k.max) : 100000, help: String(k.help || ''), brOnly: !!k.brOnly };
+        // The same fields the rVclient admin panel shows (native/server-settings.js, shipped in the kit): default,
+        // choices (a drop-down saved as the picked index), the first kit that knows it, BR-only / Snowball.
+        const base = { label: String(k.label || k.key), help: String(k.help || ''), brOnly: !!k.brOnly, snowball: !!k.snowball,
+            minKit: k.minKit ? String(k.minKit) : '', def: k.def, catalog: true, order: Object.keys(out).length };
+        out[`Game Settings/${k.key}`] = k.type === 'bool' ? { ...base, type: 'bool' }
+            : k.type === 'choice' && Array.isArray(k.choices) ? { ...base, type: 'choice', choices: k.choices.map(String), letters: k.letters ? String(k.letters) : '', min: 0, max: k.choices.length - 1 }
+            : { ...base, type: 'int', min: Number(k.min) || 0, max: Number.isFinite(Number(k.max)) ? Number(k.max) : 100000 };
     }
     for (const [key, info] of Object.entries(SETTING_INFO)) if (!(key in out)) out[key] = info;
     return out;
@@ -294,23 +298,34 @@ function configFile(mode) {
     return { m, file };
 }
 
+// The settings form: first the admin panel's own list (native/server-settings.js from the kit, in its order, with its
+// defaults - what the rVclient admin panel and Windows RV Modes show), then everything else Server.dll reads under
+// "More settings" (group 'more'). value '' = not in Config.<mode>.ini, so the server uses def.
+const kitAtLeast = (have, want) => {
+    const a = String(have || '').split('.').map(Number), b = String(want || '').split('.').map(Number);
+    if (!want) return true;
+    if (!a.length || a.some(isNaN)) return false;
+    for (let i = 0; i < Math.max(a.length, b.length); i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) return x > y; }
+    return true;
+};
 export function getSettings(mode) {
     const { m, file } = configFile(mode);
     const ini = readIni(file);
     const info = settingInfo();
+    const kit = kitVersion();
+    const br = m.key !== 'playground';
     // In the pairs method the kit's WarmSpare setting has no effect; the Zero Wait switch owns it.
     const pairs = pairsInfo().kind === 'pairs';
     const hidden = k => pairs && k === 'Game Settings/WarmSpare';
-    const settings = Object.entries(ini)
-        .filter(([k]) => EDITABLE_SECTIONS.includes(k.split('/')[0]) && !LOCKED.has(k) && !hidden(k))
-        .map(([k, v]) => ({ key: k, name: k.split('/')[1], value: v, ...(info[k] || { label: k.split('/')[1], type: 'text' }) }));
-    // Known settings that this Config.<mode>.ini does not contain yet: shown as unset (server default).
-    // Battle royale only ones (barge, cannon) are left out for Playground.
-    for (const [k, i] of Object.entries(info)) {
-        if (!(k in ini) && EDITABLE_SECTIONS.includes(k.split('/')[0]) && !(i.brOnly && m.key === 'playground') && !hidden(k))
-            settings.push({ key: k, name: k.split('/')[1], value: '', unset: true, ...i });
-    }
-    const out = { mode: m.key, id: m.id, label: m.label, settings };
+    const editable = k => EDITABLE_SECTIONS.includes(k.split('/')[0]) && !LOCKED.has(k) && !hidden(k);
+    const row = (k, i) => ({ key: k, name: k.split('/')[1], value: k in ini ? ini[k] : '', unset: !(k in ini), kitOk: kitAtLeast(kit, i.minKit), ...i });
+    const main = Object.entries(info).filter(([k, i]) => i.catalog && editable(k) && (br || !i.brOnly))
+        .sort((a, b) => a[1].order - b[1].order).map(([k, i]) => ({ ...row(k, i), group: 'main' }));
+    const seen = new Set(main.map(x => x.key));
+    const more = [...Object.keys(ini), ...Object.keys(info)].filter((k, n, all) => all.indexOf(k) === n && !seen.has(k) && editable(k)
+            && !(info[k]?.brOnly && !br))
+        .map(k => ({ ...row(k, info[k] || { label: k.split('/')[1], type: 'text' }), group: 'more' }));
+    const out = { mode: m.key, id: m.id, label: m.label, kit, settings: [...main, ...more] };
     if (pairs) out.notice = 'Zero Wait uses server pairs on this server. Use the Zero Wait switch (or rv swap on|off), not the Warm spare server setting.';
     return out;
 }
@@ -332,7 +347,7 @@ export async function saveSettings(mode, values, { restart = false } = {}) {
         const info = infoAll[k];
         let val = String(v).trim();
         if (val === '' && !(k in ini)) continue;   // still unset: keep the server default
-        if (info?.type === 'int') {
+        if (info?.type === 'int' || info?.type === 'choice') {
             if (!/^-?\d+$/.test(val) || Number(val) < info.min || Number(val) > info.max) throw new Error(`${info.label}: ${info.min} to ${info.max}`);
         } else if (info?.type === 'bool') {
             val = BOOL_VALUES[val.toLowerCase()];
@@ -383,7 +398,7 @@ export const node = () => admin('/node');
 export async function leave() {
     const st = readState();
     if (!st.nodeId || !st.nodeKey) throw new Error('This server is not registered.');
-    const backend = (st.backend || 'http://185.150.190.30:9977').replace(/\/$/, '');
+    const backend = (st.backend && !/185\.150\.190\.30/.test(st.backend) ? st.backend : 'https://game.rvclient.com').replace(/\/$/, '');
     const r = await fetch(`${backend}/nodes/leave`, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ nodeId: st.nodeId, key: st.nodeKey }), signal: AbortSignal.timeout(20000) });
     const j = await r.json().catch(() => ({}));
