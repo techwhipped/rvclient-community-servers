@@ -44,9 +44,10 @@ function matchmade(key) {
         return !(k && !truthy(ini[k]));
     } catch { return true; }
 }
+// Private servers get a warm spare like community ones (owner 12-03); matchmade() stays for the status texts.
 export function warmSpareOn(key) {
     if (!BR.has(key)) return false;
-    return iniWarmSpareOn(key) && matchmade(key);
+    return iniWarmSpareOn(key);
 }
 // The per-mode choice as the operator set it, regardless of whether the kit can use it here.
 export const selectedSpareModes = () => brModes().filter(m => iniWarmSpareOn(m.key)).map(m => m.key);

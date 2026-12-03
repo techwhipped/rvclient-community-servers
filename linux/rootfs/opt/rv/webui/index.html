@@ -1799,7 +1799,8 @@ async function settingsDialog(instance) {
     <div class="notes" style="max-height:56vh">${r.notice ? `<div class="alert warn" style="margin-bottom:8px">${ic('warn')}<span>${esc(r.notice)}</span></div>` : ''}
       ${main.map(field).join('') || '<p class="dim">No editable settings in this config.</p>'}
       ${more.length ? `<details style="margin-top:12px"><summary class="small" style="cursor:pointer;font-weight:600">More settings (${more.length}) - other Server.dll switches</summary>${more.map(field).join('')}</details>` : ''}</div>
-    ${edit ? `<label class="small" style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="ss-restart"> Restart this server now (ends a match in progress)</label>` : ''}
+    ${edit ? `<label class="small" style="display:flex;align-items:center;gap:8px;margin-top:12px"><input type="checkbox" id="ss-empty" checked> Restart now if nobody is playing on it - so the change applies right away (a server with players takes it after its match)</label>
+      <label class="small" style="display:flex;align-items:center;gap:8px;margin-top:6px"><input type="checkbox" id="ss-restart"> Restart now even with players on it (ends a match in progress)</label>` : ''}
     <div class="modal-acts"><button class="btn ghost" data-x>${edit ? 'Cancel' : 'Close'}</button>${edit ? '<button class="btn primary" data-ok>Save</button>' : ''}</div></div>`;
   const close = () => { back.remove(); document.removeEventListener('keydown', key); };
   const key = e => { if (e.key === 'Escape') close(); };
@@ -1815,7 +1816,7 @@ async function settingsDialog(instance) {
       if (now !== i.dataset.was) values[i.dataset.k] = now;
     });
     if (!Object.keys(values).length && !back.querySelector('#ss-restart')?.checked) { close(); return toast('Nothing changed'); }
-    try { const res = await post(`/api/settings/${sv.mode}`, { values, restart: !!back.querySelector('#ss-restart')?.checked }); close(); toast(res.message || 'Settings saved'); refresh(true); }
+    try { const res = await post(`/api/settings/${sv.mode}`, { values, restart: !!back.querySelector('#ss-restart')?.checked, restartIfEmpty: !!back.querySelector('#ss-empty')?.checked }); close(); toast(res.message || 'Settings saved'); refresh(true); }
     catch (e) { toast(e.message, true); }
   };
   document.addEventListener('keydown', key);

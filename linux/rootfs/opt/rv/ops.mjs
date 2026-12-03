@@ -333,7 +333,7 @@ export function getSettings(mode) {
 }
 
 // values: { 'Game Settings/SpawnBot': '30', ... } - the short key name ('SpawnBot') works too.
-export async function saveSettings(mode, values, { restart = false } = {}) {
+export async function saveSettings(mode, values, { restart = false, restartIfEmpty = false } = {}) {
     const { m, file } = configFile(mode);
     const ini = readIni(file);
     const infoAll = settingInfo();
@@ -368,6 +368,19 @@ export async function saveSettings(mode, values, { restart = false } = {}) {
     }
     // Every server of the mode reads this file.
     if (restart) for (const id of serverIds(m.key)) await admin(`/instances/${id}/restart`, 'POST');
+    if (!restart && restartIfEmpty) {
+        // Like the rVclient admin panel's "Restart this server now if nobody is playing on it" (node agent): every
+        // server of the mode - its warm spares too, they read the same file - that is running with nobody on it
+        // restarts now; the others take the settings at their next start (after their match).
+        const list = ((await admin('/instances').catch(() => ({}))).instances || [])
+            .filter(i => i.mode === m.key || String(i.id).startsWith(`${m.key}-`));
+        const now = [], later = [];
+        for (const i of list) {
+            if (i.want === 'running' && !(Number(i.players) > 0)) { await admin(`/instances/${i.id}/restart`, 'POST'); now.push(i.id); }
+            else if (i.want === 'running') later.push(i.id);
+        }
+        return `Saved - ${now.length ? `restarted now (nobody was playing): ${now.join(', ')}` : 'no server restarted'}${later.length ? `; with players, after their match: ${later.join(', ')}` : ''}.`;
+    }
     return restart ? `Saved - ${serverCount(m.key) > 1 ? 'the servers are' : 'the server is'} restarting with the new settings.`
         : 'Saved - takes effect when the server next restarts (BR modes restart after every match).';
 }

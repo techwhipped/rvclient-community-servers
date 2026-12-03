@@ -13,7 +13,9 @@ FROM mirror.gcr.io/library/alpine:latest
 LABEL org.opencontainers.image.title="Rumbleverse server (Linux/Wine)" \
       org.opencontainers.image.description="Rumbleverse community/private server under Wine, with a web admin UI"
 
-RUN apk add --no-cache wine nodejs libarchive-tools tini ca-certificates tzdata nftables iproute2 util-linux-misc openssl \
+# gnutls (12-03): Wine's bcrypt loads it for ECDSA - without it Server.dll's Join pass key never loads ("[JOINPASS] could not
+# load the backend's key - join passes off"), so flood protection by join passes was off on every Linux box.
+RUN apk add --no-cache wine nodejs libarchive-tools tini ca-certificates tzdata nftables iproute2 util-linux-misc openssl gnutls \
  && wine --version && node --version
 
 COPY rootfs/ /

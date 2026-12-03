@@ -227,9 +227,9 @@ export function startWebUi({ manager, actions, setupJob, startSetup, port = 8080
             const sm = url.pathname.match(/^\/api\/settings\/([a-z]+)$/);
             if (sm && req.method === 'GET') return send(200, { success: true, ...ops.getSettings(sm[1]) });
             if (sm && req.method === 'POST') {
-                const { values = {}, restart = false } = await readBody(req);
-                did('change settings', sm[1], Object.entries(values).map(([k, v]) => `${k}=${v}`).join(' ').slice(0, 300) + (restart ? ' (restarted)' : ''));
-                return send(200, { success: true, message: await ops.saveSettings(sm[1], values, { restart }) });
+                const { values = {}, restart = false, restartIfEmpty = false } = await readBody(req);
+                did('change settings', sm[1], Object.entries(values).map(([k, v]) => `${k}=${v}`).join(' ').slice(0, 300) + (restart ? ' (restarted)' : restartIfEmpty ? ' (restart if empty)' : ''));
+                return send(200, { success: true, message: await ops.saveSettings(sm[1], values, { restart: restart === true, restartIfEmpty: restartIfEmpty === true }) });
             }
             const pm = url.pathname.match(/^\/api\/supervisor\/(start|stop|restart)$/);
             if (pm && req.method === 'POST') {
