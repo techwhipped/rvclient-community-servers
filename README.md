@@ -743,9 +743,10 @@ Fixes contributed by community server hosts - thank you!
 Found a problem and have a fix? Share it in the rVclient Discord - we test it, build it in and credit you here.
 
 ### Built on
-| Project | Used for |
+| Part | Used for |
 |---|---|
-| [**UE4-Librarian**](https://github.com/Aeyth8/UE4-Librarian) by **Aeyth8** | The DLL loader (`dxgi.dll` + `DList.ini`) that loads the server's mods into the game server (until the server kit moves to rVclient's own loader) |
-| [**Unreal Mod Unlocker**](https://github.com/IllusorySoftware/UnrealModUnlocker-Public) by **Illusory Software** | The proxy code inside that loader, and the server's loose-file mod loading (`UnrealModPlugins/UnrealModUnlocker.dll`) |
+| **RVLoader** by **rVclient** | rVclient's own DLL loader (`dxgi.dll` + `DList.ini`): loads `Server.dll` and `CozmoKill.dll` into each game server, a set number of seconds after it starts |
+| **rVclient server pak** by **rVclient** | `Rumbleverse-WindowsServer_P.pak`: built by rVclient from the game's own files with the server's settings |
+| **Linux server** by **MCha** | The container, installer, web admin page and terminal menu the Linux setup is built on (see Credits above) |
 
 Questions? Ask in the rVclient Discord.

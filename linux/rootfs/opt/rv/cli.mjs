@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline/promises';
 import { MODES, SPARE_MODE_KEYS, isConfigured, modePort, sparePort } from './lib.mjs';
 import * as ops from './ops.mjs';
 import { audit, issueOwnerPassword } from './webui/auth.mjs';
-import { c, sym, pad, ok, fail, warn, info, cmd, stateText, onOff, bar, title, rule, heading, clear, colorHelp } from './tui.mjs';
+import { c, sym, pad, ok, fail, warn, info, cmd, stateText, onOff, bar, title, rule, heading, clear, colorHelp, fit } from './tui.mjs';
 
 // Changes made in the terminal go into the admin panel's audit log too: who (the rvmodes wrapper passes the
 // machine user) and from where (the SSH client's address).
@@ -79,7 +79,7 @@ async function printAddressesShort() {
     const join = a.route
         ? `${c.bold(a.registered)} ${IN_USE()} ${c.green(`${sym.ok} ${a.route.provider || 'DDoS'} protected`)}   ${c.gray('Box')} ${a.direct} ${c.gray('(hidden)')}`
         : `${c.bold(a.registered || '-')} ${IN_USE()} ${c.gray('direct, not protected')}`;
-    console.log(`  ${c.gray('Players join')} ${join}   ${c.gray('IPv6')} ${v6Text(a)}${priv ? `   ${c.gray('Private')} ${priv}` : ''}`);
+    console.log(fit([`${c.gray('Players join')} ${join}`, `${c.gray('IPv6')} ${v6Text(a)}`, priv ? `${c.gray('Private')} ${priv}` : '']));
     for (const m of addressWarnings(a)) console.log('  ' + warn(m));
 }
 async function printAddresses() {
@@ -164,7 +164,7 @@ async function printStatus() {
     } catch (e) { supText = c.red(`${sym.down} ${e.message}`); }
     const zw = ops.pairsInfo();
     const zwText = zw.kind === 'off' || !zw.kind ? c.gray('off') : c.green(zw.kind === 'spare' ? 'warm spare' : zw.kind === 'pairs' ? 'server pairs' : zw.kind);
-    console.log(`  ${c.gray('Kit')} ${n.kitVersion || '-'}   ${c.gray('Supervisor')} ${supText}   ${c.gray('Zero Wait')} ${zwText}${zw.pending ? c.yellow(' (change pending)') : ''}`);
+    console.log(fit([`${c.gray('Kit')} ${n.kitVersion || '-'}`, `${c.gray('Supervisor')} ${supText}`, `${c.gray('Zero Wait')} ${zwText}${zw.pending ? c.yellow(' (change pending)') : ''}`]));
     if (zw.warned || zw.reason) console.log(`  ${c.gray(zw.warned || zw.reason)}`);
     let list = [];
     try { list = await ops.instances(); } catch (e) {
@@ -182,14 +182,14 @@ async function printStatus() {
         console.log(`  ${pad(c.bold(label), W[0])}${pad(String(i.port), W[1])}${pad(onOff(i.modeOn), W[2])}${pad(stateText(i.state), W[3])}${pad(players, W[4])}${pad(up(i.uptimeSec), W[5])}${pad(gb(i.rssMb), W[6])}${rc}`);
         if (i.spare) console.log(c.gray(`  ${pad('  + spare', W[0])}${pad(String(i.spare.port), W[1])}${pad('', W[2])}`) + `${pad(stateText(i.spare.state), W[3])}${pad(i.spare.players ? c.bold(c.green(String(i.spare.players))) : c.gray('0'), W[4])}${pad(up(i.spare.uptimeSec), W[5])}${gb(i.spare.rssMb)}`);
     }
-    if (zw.kind === 'spare') console.log(c.gray(`  Warm spare ports: ${SPARE_MODE_KEYS.map(k => {
+    if (zw.kind === 'spare') console.log(c.gray(fit(['Warm spare ports:', ...SPARE_MODE_KEYS.map(k => {
         const m = MODES.find(x => x.key === k);
         return `${m.label} ${sparePort(m)}/udp`;
-    }).join(', ')}`));
+    })], '  ', '  ')));
     const y = ops.system();
     const used = y.memTotalMb ? 1 - y.memAvailMb / y.memTotalMb : 0;
-    console.log(`\n  ${c.gray('Memory')} ${bar(used)} ${gb(y.memTotalMb - y.memAvailMb)} of ${gb(y.memTotalMb)} used   ${c.gray('Load')} ${y.load.join(' / ')} ${c.gray(`(${y.cpus} CPUs)`)}` +
-        (y.disk ? `   ${c.gray('Disk free')} ${y.disk.freeGb} GB` : ''));
+    console.log('\n' + fit([`${c.gray('Memory')} ${bar(used)} ${gb(y.memTotalMb - y.memAvailMb)} of ${gb(y.memTotalMb)} used`,
+        `${c.gray('Load')} ${y.load.join(' / ')} ${c.gray(`(${y.cpus} CPUs)`)}`, y.disk ? `${c.gray('Disk free')} ${y.disk.freeGb} GB` : '']));
 }
 
 async function printNode() {

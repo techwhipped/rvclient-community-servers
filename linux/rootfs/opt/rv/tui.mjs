@@ -50,6 +50,20 @@ export function title(text, n = Math.min(96, process.stdout.columns || 80) - 2) 
     return c.cyan(`${sym.tl}${sym.h}`) + c.bold(inner) + c.cyan(sym.h.repeat(Math.max(2, n - width(inner) - 1)) + sym.tr);
 }
 export const rule = (n = Math.min(96, process.stdout.columns || 80)) => c.gray(sym.h.repeat(n));
+
+// Parts of one status line, side by side while they fit the terminal; a part that would not fit starts a new,
+// indented line - so a narrow window (a split pane) never breaks a value in the middle. Empty parts are skipped.
+export function fit(parts, indent = '  ', sep = '   ', cols = (process.stdout.columns || 100) - 1) {
+    const lines = [];
+    let cur = '';
+    for (const p of parts.filter(Boolean)) {
+        if (!cur) cur = indent + p;
+        else if (width(cur) + sep.length + width(p) <= cols) cur += sep + p;
+        else { lines.push(cur); cur = indent + '  ' + p; }
+    }
+    if (cur) lines.push(cur);
+    return lines.join('\n');
+}
 export const heading = s => c.bold(c.cyan(s));
 
 export function clear() { if (colorOn) process.stdout.write('\x1b[2J\x1b[3J\x1b[H'); }
