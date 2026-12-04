@@ -112,3 +112,49 @@ test('disk guard, startup pruning and prefix-specific wineserver cleanup', async
     writeFileSync(config, JSON.stringify({ instances: [{ id: 'solo-01', gameMode: 1 }, { id: 'playground-01', gameMode: 0 }], customMatch: 1 }));
     assert.deepEqual([...configuredWineIds(config)], ['solo-01', 'playground-01', 'solo-01-spare', 'custom-01']);
 });
+
+test('a shared-prefix registry rewrite (fallback start) keeps prepared prefixes current; a new generation or Wine does not', async () => {
+    const { split, base, fake } = fixture();
+    await split.prepare(['solo-01']);
+    const prefix = split.ready('solo-01');
+    assert.ok(prefix);
+    assert.ok(readFileSync(join(base, '.rv-generation'), 'utf8').trim(), 'generation written on the first preparation');
+    // A Custom server's first start ran in the shared prefix and Wine rewrote system.reg.
+    writeFileSync(join(base, 'system.reg'), 'rewritten by a fallback start - another size');
+    assert.equal(split.ready('solo-01'), prefix, 'still current');
+    assert.equal(createWineSplit({ ...fake }).ready('solo-01'), prefix, 'a new manager/shim sees it current too');
+    assert.equal(createWineSplit({ ...fake, version: 'wine-next' }).ready('solo-01'), '', 'a new Wine makes it stale');
+    writeFileSync(join(base, '.rv-generation'), 'a rebuilt shared prefix\n');
+    assert.equal(split.ready('solo-01'), '', 'a new shared prefix (new generation) makes it stale');
+});
+
+test('a copy taken while the shared registry changed is thrown away and not published', async () => {
+    const f = fixture();
+    const torn = createWineSplit({ ...f.fake, run: async (cmd, args) => {
+        const r = await f.fake.run(cmd, args);
+        if (cmd === 'cp' && args[0] === '-a') writeFileSync(join(f.base, 'system.reg'), 'changed mid-copy!');
+        return r;
+    } });
+    await torn.prepare(['solo-01']);
+    assert.equal(torn.ready('solo-01'), '');
+    assert.ok(f.log.some(l => l.includes('changed during the copy')));
+    assert.deepEqual(readdirSync(join(f.dir, 'wine-split')).filter(n => n.startsWith('.prepare-')), [], 'staging removed');
+    await torn.prepare(['duos-01']);   // registry stable now? the fake rewrites it on every copy - so still refused
+    assert.equal(torn.ready('duos-01'), '');
+    await f.split.prepare(['solo-01']);
+    assert.ok(f.split.ready('solo-01'), 'a later clean copy is published');
+});
+
+test('unfinished staging folders are removed at start, except one a running game still uses', async () => {
+    const { split, dir, used } = fixture();
+    const root = join(dir, 'wine-split');
+    mkdirSync(join(root, '.prepare-dead', 'previous'), { recursive: true });
+    writeFileSync(join(root, '.prepare-dead', 'previous', 'system.reg'), 'x');
+    mkdirSync(join(root, '.prepare-busy', 'previous'), { recursive: true });
+    used.add(join(root, '.prepare-busy', 'previous'));
+    await split.prepare(['solo-01']);
+    assert.equal(await split.cleanStaging(), 1);
+    const left = readdirSync(root).sort();
+    assert.deepEqual(left, ['.prepare-busy', 'solo-01']);
+    assert.deepEqual(split.ids(), ['solo-01'], 'staging folders are never taken for instances');
+});

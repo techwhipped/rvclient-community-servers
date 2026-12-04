@@ -58,6 +58,7 @@ export function createManager({ log = console.log } = {}) {
                 env.RV_WINE_SPLIT_VERSION = result.stdout.trim();
                 const split = createWineSplit({ version: env.RV_WINE_SPLIT_VERSION, log });
                 const ids = configuredWineIds(INSTANCES, split.ids());
+                await split.cleanStaging();
                 if (ids) {
                     if (!pruned) { await split.prune(ids); pruned = true; }
                     await split.prepare(ids);

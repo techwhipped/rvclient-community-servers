@@ -1,8 +1,9 @@
 // Prepares isolated Wine prefixes for supervisor instances without blocking their launch.
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync, statfsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, mkdir, mkdtemp, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join, sep } from 'node:path';
 import { userInfo } from 'node:os';
 import { promisify } from 'node:util';
 import { DATA, LOGS, readJson } from './lib.mjs';
@@ -12,6 +13,22 @@ const valid = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(id);
 const reserve = 2 * 1024 ** 3;
 export const wineSplitEnabled = () => process.env.RV_WINE_SPLIT === 'on';
 export const sharedWinePrefix = () => process.env.WINEPREFIX || join(DATA, 'wine');
+
+// The shared prefix's generation: a random id written once (setup.mjs ensureWinePrefix, or the first preparation).
+// A prepared prefix is current when its stamp names the same Wine version AND generation. The registry file's
+// size/mtime is NOT part of it: Wine rewrites system.reg whenever a server runs in the shared prefix (a fallback
+// start of a new Custom/Flex server), and that must not mark every prepared prefix stale at once.
+export const GENERATION_FILE = '.rv-generation';
+export function wineGeneration(base = sharedWinePrefix()) {
+    try { return readFileSync(join(base, GENERATION_FILE), 'utf8').trim(); } catch { return ''; }
+}
+export async function ensureWineGeneration(base = sharedWinePrefix()) {
+    const now = wineGeneration(base);
+    if (now) return now;
+    const id = randomUUID();
+    await writeFile(join(base, GENERATION_FILE), `${id}\n`, { flag: 'wx' }).catch(e => { if (e.code !== 'EEXIST') throw e; });
+    return wineGeneration(base);
+}
 
 export async function linkGameLogs(prefix) {
     const saved = join(prefix, 'drive_c', 'users', userInfo().username, 'AppData', 'Local', 'Rumbleverse', 'Saved');
@@ -47,10 +64,11 @@ export function createWineSplit({ data = DATA, base = sharedWinePrefix(), versio
     const pending = new Map();
     let queue = Promise.resolve(), diskWarned = false;
     const stamp = () => {
-        if (!version) return '';
-        const reg = statSync(join(base, 'system.reg'));
-        return JSON.stringify([version, reg.size, reg.mtimeMs]);
+        const gen = wineGeneration(base);
+        return version && gen ? JSON.stringify([version, gen]) : '';
     };
+    // Only to notice the shared registry changing WHILE it is copied (a torn copy is thrown away).
+    const regState = () => { const reg = statSync(join(base, 'system.reg')); return `${reg.size}:${reg.mtimeMs}`; };
     function ready(id) {
         if (!valid(id)) return '';
         try {
@@ -63,8 +81,10 @@ export function createWineSplit({ data = DATA, base = sharedWinePrefix(), versio
         return readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory() && valid(d.name)).map(d => d.name);
     }
     async function prepareBatch(ids) {
+        if (!version) return;
+        await ensureWineGeneration(base);
         const missing = [...new Set(ids)].filter(id => valid(id) && !ready(id));
-        if (!missing.length || !version) return;
+        if (!missing.length) return;
         const size = Number((await run('du', ['-sk', base])).stdout.trim().split(/\s+/)[0]) * 1024;
         if (!(size > 0)) throw new Error('could not measure shared prefix size');
         await mkdir(root, { recursive: true });
@@ -79,12 +99,15 @@ export function createWineSplit({ data = DATA, base = sharedWinePrefix(), versio
         for (const id of missing) {
             const dest = prefix(id);
             if (inUse().has(dest)) continue;
-            const expected = stamp();
+            const expected = stamp(), regBefore = regState();
             const temp = await mkdtemp(join(root, '.prepare-'));
             const copy = join(temp, 'wine'), old = join(temp, 'previous');
             try {
                 await run('cp', ['-a', ...(reflink ? ['--reflink=auto'] : []), base, copy]);
-                if (!existsSync(join(copy, 'system.reg')) || stamp() !== expected || inUse().has(dest)) continue;
+                if (!existsSync(join(copy, 'system.reg')) || stamp() !== expected || regState() !== regBefore || inUse().has(dest)) {
+                    if (regState() !== regBefore) log(`[wine-split] ${id}: the shared registry changed during the copy - trying again at the next start`);
+                    continue;
+                }
                 await linkLogs(copy);
                 await writeFile(join(copy, '.rv-template'), expected);
                 if (stamp() !== expected || inUse().has(dest)) continue;
@@ -129,13 +152,30 @@ export function createWineSplit({ data = DATA, base = sharedWinePrefix(), versio
         }
         return withPrefix(base);
     }
+    // Staging folders (.prepare-*) left by a process that died mid-copy or between the two renames - each can hold a
+    // full prefix. Only called while nothing prepares (the manager, before it starts the supervisor), and a folder
+    // a running game still uses (its prefix was the "previous" one) is left alone.
+    async function cleanStaging() {
+        if (!existsSync(root)) return 0;
+        const used = [...inUse()];
+        let n = 0;
+        for (const e of await readdir(root, { withFileTypes: true })) {
+            if (!e.isDirectory() || !e.name.startsWith('.prepare-')) continue;
+            const dir = join(root, e.name);
+            if (used.some(p => p === dir || p.startsWith(dir + sep))) continue;
+            await rm(dir, { recursive: true, force: true });
+            n++;
+        }
+        if (n) log(`[wine-split] removed ${n} unfinished preparation folder(s)`);
+        return n;
+    }
     async function prune(keep) {
         for (const id of ids()) {
             if (keep.has(id) || inUse().has(prefix(id))) continue;
             await rm(join(root, id), { recursive: true, force: true });
         }
     }
-    return { prepare, ready, launch, prune, ids, prefixes: () => ids().map(prefix).filter(p => existsSync(join(p, 'system.reg'))) };
+    return { prepare, ready, launch, prune, cleanStaging, ids, prefixes: () => ids().map(prefix).filter(p => existsSync(join(p, 'system.reg'))) };
 }
 
 // Include declared and previously prepared dynamic instances the kit can start again.

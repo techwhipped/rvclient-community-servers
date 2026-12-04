@@ -9,7 +9,7 @@
 // The Windows-only steps (firewall rules, scheduled task, Node.js and VC++ installers) have no
 // counterpart: the container image provides Node.js and Wine, and runs the servers itself.
 import { spawn } from 'node:child_process';
-import { linkGameLogs, sharedWinePrefix } from './wine-split.mjs';
+import { ensureWineGeneration, linkGameLogs, sharedWinePrefix } from './wine-split.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync,
     copyFileSync, readFileSync, writeFileSync, symlinkSync, lstatSync, appendFileSync } from 'node:fs';
@@ -281,6 +281,8 @@ export async function ensureWinePrefix(log = () => {}) {
     }
     // The game writes its logs to the Wine user's LocalAppData: point that at /data/logs/game.
     await linkGameLogs(prefix);
+    // The id per-server copies are checked against (wine-split.mjs); a new prefix gets a new one.
+    await ensureWineGeneration(prefix);
 }
 
 // opts: { edition, setupCode, contact, name, modes[], publicIp, publicIps[], region, nodeId, nodeKey, backend, zip }
