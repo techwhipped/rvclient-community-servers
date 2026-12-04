@@ -31,6 +31,7 @@ import { applyAddons } from './addons.mjs';
 import { applyMapOnceConfig } from './maponce.mjs';
 import { lowPriorityPrefix, normalPriorityWhenJoinable } from './bootnice.mjs';
 import { watchGameServer } from './watchdog.mjs';
+import { createWineSplit } from './wine-split.mjs';
 
 const WINE = process.env.RV_WINE || 'wine';
 // RV_KSM=on: start through rv-ksm, which marks the game server's memory as mergeable, so the
@@ -39,13 +40,20 @@ const WINE = process.env.RV_WINE || 'wine';
 const KSM = /^(1|on|yes|true)$/i.test(process.env.RV_KSM || '');
 const originalSpawn = childProcess.spawn;
 const isExe = cmd => typeof cmd === 'string' && /\.exe$/i.test(cmd);
+const wineSplit = createWineSplit({ version: process.env.RV_WINE_SPLIT_VERSION });
 
 function viaWine(fn) {
     return function (cmd, args, ...rest) {
         if (!isExe(cmd)) return fn.call(this, cmd, args, ...rest);
         if (!Array.isArray(args)) { rest.unshift(args); args = []; }
+        const hasOptions = typeof rest[0] === 'object' && rest[0] !== null;
+        const launch = wineSplit.launch(args, hasOptions ? rest[0] : undefined);
+        if (launch.prefix) {
+            if (hasOptions || (rest.length && rest[0] == null)) rest[0] = launch.options;
+            else rest.unshift(launch.options);
+        }
         applyAddons(cmd);
-        try { applyMapOnceConfig(cmd); } catch (e) { console.error(`[map-once] ${e.message}`); }
+        try { applyMapOnceConfig(cmd, launch.prefix); } catch (e) { console.error(`[map-once] ${e.message}`); }
         // nice 19 until joinable (bootnice.mjs), then rv-ksm (RV_KSM), then Wine.
         const run = [...lowPriorityPrefix(), ...(KSM ? ['rv-ksm'] : []), WINE, cmd, ...args];
         const child = fn.call(this, run[0], run.slice(1), ...rest);

@@ -13,7 +13,7 @@
 # RV_GAME_DIR = an unpacked game folder, e.g. the one the rVclient player setup uses,
 # RV_DATA_DIR, RV_EDITION=community|private, RV_SETUP_CODE, RV_CONTACT, RV_NAME, RV_PUBLIC_IP,
 # RV_PUBLIC_IPS, RV_MODES=solo,duos,..., RV_SWAP=solo,... (Zero Wait modes), RV_ZEROWAIT=pairs|spare
-# (Zero Wait method), RV_KSM=on|off, RV_WEBUI=on|off).
+# (Zero Wait method), RV_KSM=on|off, RV_WINE_SPLIT=on|off, RV_WEBUI=on|off).
 # RV_PUBLIC_IPS lists additional addresses the box answers on (comma separated, IPv4 or IPv6,
 # primary excluded, up to 7 more), so one game server can be reached on every address.
 # A mode can run several servers (RV_COUNTS=solo=4: solo-01 to solo-04, each on its own port).
@@ -471,6 +471,10 @@ fi
 # ---------------------------------------------------------------- start
 bold "11. Starting the server"
 [ "$USE_KSM" = 1 ] && ENV_ARGS+=(RV_KSM=on)
+case "${RV_WINE_SPLIT:-off}" in
+    on|off) ENV_ARGS+=("RV_WINE_SPLIT=${RV_WINE_SPLIT:-off}") ;;
+    *) echo 'RV_WINE_SPLIT must be on or off.' >&2; exit 1 ;;
+esac
 # "This PC" for the owner's launcher on this machine (it then joins its own private server at 127.0.0.1, as on
 # Windows): a hash of this machine's id - the same hash the launcher makes. The id itself never leaves the machine.
 MID="$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null || true)"

@@ -1,15 +1,17 @@
-// Runs the upstream supervisor (ds-supervisor.js from the server kit) and keeps it running.
+// Runs the upstream supervisor and prepares its optional per-instance Wine environments.
 //
 // The supervisor starts its game servers as detached children and does not take them over after
 // its own restart: a new supervisor launches fresh servers (Server.dll ends a leftover holding its
 // port). So whenever the supervisor stops, its game servers are stopped as well before it starts
 // again - nothing is left running unmanaged.
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { WIN64, SUP_DIR, INSTANCES, LOGS, gameProcesses, killGameProcesses } from './lib.mjs';
 import { ensureWinePrefix } from './setup.mjs';
 import { admin } from './ops.mjs';
+import { configuredWineIds, createWineSplit, pairWinePrefixes, sharedWinePrefix, stopWineServers, wineSplitEnabled } from './wine-split.mjs';
 
 // After a kit update that changes the supervisor's own files (the upstream updater logs "supervisor
 // files changed - they take effect when the supervisor restarts"), restart it once every game server
@@ -19,6 +21,7 @@ const SUP_RESTART_MAX_H = Number(process.env.RV_SUP_RESTART_MAX_HOURS || 3);
 const SHIM = new URL('./linux-shim.mjs', import.meta.url).pathname;
 
 export function createManager({ log = console.log } = {}) {
+    let starting, cleaning, pruned = false;
     let child = null, want = 'stopped', since = 0, starts = 0, crashes = 0, timer = null, lastExit = null;
     let ownerShutdown = false;
     let pending = null;  // { since, reason }: supervisor restart waiting for empty servers
@@ -30,22 +33,42 @@ export function createManager({ log = console.log } = {}) {
         if (recent.length > 300) recent.shift();
     }
 
-    function cleanupGames() {
+    function cleanupGames(includePairs = false) {
         const n = killGameProcesses('SIGKILL');
-        spawnSync('wineserver', ['-k'], { stdio: 'ignore', timeout: 15000 });
+        stopWineServers([sharedWinePrefix(), ...createWineSplit().prefixes(), ...(includePairs ? pairWinePrefixes() : [])]);
         if (n) log(`[rv] stopped ${n} game server process(es) left by the supervisor`);
     }
 
-    async function start() {
+    function start() {
         clearTimeout(timer); timer = null;
         want = 'running'; ownerShutdown = false;
         if (child) return;
+        starting ||= startSupervisor().finally(() => { starting = null; });
+        return starting;
+    }
+
+    async function startSupervisor() {
+        await cleaning;
         await ensureWinePrefix(msg => log(`[rv] ${msg}`));
         if (gameProcesses().length) cleanupGames();
+        const env = { ...process.env };
+        if (wineSplitEnabled()) {
+            try {
+                const result = await promisify(execFile)(process.env.RV_WINE || 'wine', ['--version'], { timeout: 5000 });
+                env.RV_WINE_SPLIT_VERSION = result.stdout.trim();
+                const split = createWineSplit({ version: env.RV_WINE_SPLIT_VERSION, log });
+                const ids = configuredWineIds(INSTANCES, split.ids());
+                if (ids) {
+                    if (!pruned) { await split.prune(ids); pruned = true; }
+                    await split.prepare(ids);
+                }
+            } catch (e) { log(`[wine-split] using the shared prefix where needed: ${e.message}`); }
+        }
+        if (want !== 'running') return;
         const args = ['--import', SHIM, join(SUP_DIR, 'ds-supervisor.js'), INSTANCES,
             '--log-file', join(LOGS, 'supervisor.log'), '--stop-on-exit'];
         log('[rv] starting the server supervisor');
-        child = spawn(process.execPath, args, { cwd: WIN64, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+        child = spawn(process.execPath, args, { cwd: WIN64, stdio: ['ignore', 'pipe', 'pipe'], env });
         since = Date.now(); starts++;
         const pipe = stream => {
             let buf = '';
@@ -85,9 +108,10 @@ export function createManager({ log = console.log } = {}) {
     }
 
     // SIGINT makes the supervisor stop its servers (it runs with --stop-on-exit) and exit.
-    async function stop() {
+    async function stop({ includePairs = false } = {}) {
         clearTimeout(timer); timer = null; clearPending();
         want = 'stopped';
+        await starting?.catch(() => {});
         const c = child;
         if (c) {
             log('[rv] stopping the supervisor and its game servers');
@@ -98,7 +122,7 @@ export function createManager({ log = console.log } = {}) {
             });
             if (!done) { try { c.kill('SIGKILL'); } catch { /* gone */ } }
         }
-        cleanupGames();
+        cleanupGames(includePairs);
     }
 
     async function restart() { clearPending(); await stop(); crashes = 0; await start(); }
@@ -132,9 +156,17 @@ export function createManager({ log = console.log } = {}) {
             state: child ? 'running' : timer ? 'restarting' : want === 'running' ? 'starting' : 'stopped',
             pid: child?.pid || null, upSec: child ? Math.round((Date.now() - since) / 1000) : 0,
             starts, crashes, lastExit,
+            wineSplit: wineSplitEnabled(),
             pendingRestart: pending ? { sinceSec: Math.round((Date.now() - pending.since) / 1000), reason: pending.reason } : null,
         };
     }
 
-    return { start, stop, restart, state, recent: () => recent.slice() };
+    function cleanWineSplit() {
+        if (wineSplitEnabled() || starting || child || want !== 'stopped')
+            throw new Error('Turn Wine split off and stop the supervisor before cleaning split prefixes.');
+        cleaning ||= createWineSplit().prune(new Set()).finally(() => { cleaning = null; });
+        return cleaning;
+    }
+
+    return { start, stop, restart, state, cleanWineSplit, recent: () => recent.slice() };
 }

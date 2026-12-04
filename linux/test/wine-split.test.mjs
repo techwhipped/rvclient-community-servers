@@ -1,0 +1,114 @@
+// Small fake Wine trees exercise launch, preparation and cleanup without running Wine.
+import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+
+const data = mkdtempSync(join(tmpdir(), 'rv-wine-split-'));
+process.env.RV_DATA = data;
+process.env.RV_WINE_SPLIT = 'on';
+const { configuredWineIds, createWineSplit, stopWineServers, winePrefixesInUse } = await import('../rootfs/opt/rv/wine-split.mjs');
+const { applyMapOnceConfig } = await import('../rootfs/opt/rv/maponce.mjs');
+after(() => rmSync(data, { recursive: true, force: true }));
+
+function fixture(options = {}) {
+    const dir = mkdtempSync(join(data, 'fixture-')), base = join(dir, 'wine');
+    const copied = [], log = [], used = new Set();
+    mkdirSync(base);
+    writeFileSync(join(base, 'system.reg'), 'original');
+    const fake = {
+        data: dir, base, version: 'wine-test', inUse: () => used, freeBytes: () => 8 * 1024 ** 3,
+        log: line => log.push(line),
+        run: async (cmd, args) => {
+            if (cmd === 'du') return { stdout: '8\twine\n' };
+            if (args[0] === '--help') return { stdout: '--reflink' };
+            copied.push(args);
+            cpSync(args.at(-2), args.at(-1), { recursive: true, verbatimSymlinks: true });
+            return { stdout: '' };
+        },
+        ...options,
+    };
+    return { dir, base, copied, log, used, split: createWineSplit(fake), fake };
+}
+
+test('prepared launch preserves the caller environment and map-once targets its own prefix', async () => {
+    const { split, dir, base } = fixture();
+    await split.prepare(['solo-01', 'duos-01']);
+    const a = split.launch(['-RVInstance=solo-01'], { cwd: dir, env: { RV_FIXTURE: 'keep' } });
+    const b = split.launch(['-RVInstance=duos-01']);
+    assert.notEqual(a.prefix, b.prefix);
+    assert.notEqual(a.prefix, base);
+    assert.deepEqual(a.options, { cwd: dir, env: { RV_FIXTURE: 'keep', WINEPREFIX: a.prefix } });
+    assert.equal(b.options.env.WINEPREFIX, b.prefix);
+    applyMapOnceConfig(join(dir, 'server.exe'), a.prefix);
+    const saves = ['drive_c', 'users', process.env.USER || 'root', 'AppData', 'Local', 'Rumbleverse', 'Saved'];
+    const ini = ['Config', 'WindowsClient', 'Engine.ini'];
+    assert.match(readFileSync(join(a.prefix, ...saves, ...ini), 'utf8'), /SheikEntry/);
+    assert.ok(!existsSync(join(base, ...saves, ...ini)));
+    assert.ok(!existsSync(join(b.prefix, ...saves, ...ini)));
+});
+
+test('shared fallback for invalid and missing ids, with background preparation for next start', async () => {
+    const { split, base, copied, log } = fixture();
+    const opts = { env: { RV_FIXTURE: 'keep' } };
+    assert.equal(split.launch([], opts).options, opts);
+    assert.equal(split.launch(['-RVInstance=../invalid'], opts).prefix, base);
+    assert.equal(split.launch(['-RVInstance=custom-01'], opts).prefix, base);
+    assert.equal(split.launch(['-RVInstance=custom-01'], opts).prefix, base);
+    assert.equal(copied.length, 0, 'launch did no synchronous copying');
+    await split.prepare(['custom-01']);
+    assert.equal(copied.length, 1);
+    assert.equal(log.filter(l => l.includes('prefix not ready')).length, 1);
+    assert.notEqual(split.launch(['-RVInstance=custom-01'], opts).prefix, base);
+    process.env.RV_WINE_SPLIT = 'off';
+    try { assert.equal(split.launch(['-RVInstance=custom-01'], opts).options, opts); }
+    finally { process.env.RV_WINE_SPLIT = 'on'; }
+});
+
+test('prefixes are published from a temporary copy, relink logs, and refresh only when unused', async () => {
+    const { split, dir, base, used, fake, copied } = fixture();
+    await split.prepare(['solo-01']);
+    const prefix = split.ready('solo-01');
+    const logs = join(prefix, 'drive_c', 'users', userInfo().username, 'AppData', 'Local', 'Rumbleverse', 'Saved', 'Logs');
+    assert.equal(readlinkSync(logs), join(data, 'logs', 'game'));
+    assert.match(copied[0].at(-1), /\.prepare-/);
+    assert.deepEqual(readdirSync(join(dir, 'wine-split')), ['solo-01']);
+    used.add(prefix);
+    writeFileSync(join(base, 'system.reg'), 'new registry size');
+    const after = createWineSplit({ ...fake, version: 'wine-next' });
+    assert.equal(after.ready('solo-01'), '');
+    await after.prepare(['solo-01']);
+    assert.equal(readFileSync(join(prefix, 'system.reg'), 'utf8'), 'original');
+    used.delete(prefix);
+    await after.prepare(['solo-01']);
+    assert.equal(after.ready('solo-01'), prefix);
+    assert.equal(readFileSync(join(prefix, 'system.reg'), 'utf8'), 'new registry size');
+});
+
+test('disk guard, startup pruning and prefix-specific wineserver cleanup', async () => {
+    const low = fixture({ freeBytes: () => 1 });
+    await low.split.prepare(['solo-01', 'duos-01']);
+    assert.equal(low.copied.length, 0);
+    assert.equal(low.log.filter(l => l.includes('insufficient disk space')).length, 1);
+    const { split, used, dir, base } = fixture();
+    await split.prepare(['solo-01', 'duos-01', 'obsolete']);
+    const proc = join(dir, 'proc');
+    const duos = split.ready('duos-01');
+    mkdirSync(join(proc, '123'), { recursive: true });
+    writeFileSync(join(proc, '123', 'environ'), `OTHER=value\0WINEPREFIX=${duos}\0`);
+    for (const path of winePrefixesInUse(proc)) used.add(path);
+    await split.prune(new Set(['solo-01']));
+    assert.deepEqual(split.ids().sort(), ['duos-01', 'solo-01']);
+    const calls = [];
+    stopWineServers([base, ...split.prefixes(), duos], (cmd, args, opts) => {
+        assert.equal(cmd, 'wineserver');
+        assert.deepEqual(args, ['-k']);
+        assert.ok(opts.timeout > 0);
+        calls.push(opts.env.WINEPREFIX);
+    });
+    assert.deepEqual(calls, [base, duos, split.ready('solo-01')]);
+    const config = join(dir, 'ds-instances.json');
+    writeFileSync(config, JSON.stringify({ instances: [{ id: 'solo-01', gameMode: 1 }, { id: 'playground-01', gameMode: 0 }], customMatch: 1 }));
+    assert.deepEqual([...configuredWineIds(config)], ['solo-01', 'playground-01', 'solo-01-spare', 'custom-01']);
+});

@@ -1524,6 +1524,7 @@ function dashboardView() {
   const pct = on.length ? Math.round(online / on.length * 100) : 0;
   const items = attentionItems();
   return `${pageHead(`Welcome back, ${me.name}`, `${esc(n.name)} - live overview, refreshes every 5 seconds.`)}
+    <p class="small">Wine split ${st.supervisor?.wineSplit ? 'on' : 'off'}</p>
     ${pref.get('helpSeen', '') ? '' : `<div class="alert info">${ic('info')}<span><b>New here?</b> Read <a href="#help">Getting started</a> - what your role can do, and how to keep this panel private.</span></div>`}
     <div class="kpis">
       <div class="kpi"><div class="k-top"><span class="k-ic ok">${ic('servers')}</span>Servers online</div><b>${online} <small>/ ${on.length}</small></b>

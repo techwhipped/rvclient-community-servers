@@ -9,6 +9,7 @@
 // The Windows-only steps (firewall rules, scheduled task, Node.js and VC++ installers) have no
 // counterpart: the container image provides Node.js and Wine, and runs the servers itself.
 import { spawn } from 'node:child_process';
+import { linkGameLogs, sharedWinePrefix } from './wine-split.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync,
     copyFileSync, readFileSync, writeFileSync, symlinkSync, lstatSync, appendFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
-import { DATA, SERVER, WIN64, SUP_DIR, LOGS, SETUP_LOG, GAME_EXE, DEFAULT_BACKEND, MODES, INSTANCES,
+import { DATA, SERVER, WIN64, SUP_DIR, SETUP_LOG, GAME_EXE, DEFAULT_BACKEND, MODES, INSTANCES,
     readState, readJson, updateState, gameInstalled, kitVersion, ensureDirs, applyPortOverrideFromEnv, serverPorts } from './lib.mjs';
 
 export const REGIONS = {
@@ -273,18 +274,13 @@ async function writeConfigs(opts, nodeId, nodeKey, log) {
 }
 
 export async function ensureWinePrefix(log = () => {}) {
-    const prefix = process.env.WINEPREFIX || join(DATA, 'wine');
+    const prefix = sharedWinePrefix();
     if (!existsSync(join(prefix, 'system.reg'))) {
         log('Preparing the Wine environment (first start only)...');
         await run('wineboot', ['-i'], { env: { ...process.env, WINEPREFIX: prefix } });
     }
     // The game writes its logs to the Wine user's LocalAppData: point that at /data/logs/game.
-    const user = os.userInfo().username;
-    const logs = join(prefix, 'drive_c', 'users', user, 'AppData', 'Local', 'Rumbleverse', 'Saved', 'Logs');
-    mkdirSync(join(LOGS, 'game'), { recursive: true });
-    mkdirSync(dirname(logs), { recursive: true });
-    try { if (!lstatSync(logs).isSymbolicLink()) { rmSync(logs, { recursive: true, force: true }); symlinkSync(join(LOGS, 'game'), logs); } }
-    catch { symlinkSync(join(LOGS, 'game'), logs); }
+    await linkGameLogs(prefix);
 }
 
 // opts: { edition, setupCode, contact, name, modes[], publicIp, publicIps[], region, nodeId, nodeKey, backend, zip }

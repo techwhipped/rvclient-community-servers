@@ -41,6 +41,7 @@ function startControlSocket(manager, setupJob, hooks) {
             try {
                 const { command, method } = JSON.parse(data || '{}');
                 if (command === 'state') return reply({ success: true, state: manager.state(), setup: { running: setupJob.running, error: setupJob.error } });
+                if (command === 'wine-split-clean') { await manager.cleanWineSplit(); return reply({ success: true }); }
                 if (command === 'zero-wait-method') return reply({ success: true, message: setMethod(method) });
                 if (command === 'restart-when-empty') return reply({ success: true, message: hooks.restartWhenEmpty(String(method || 'restart requested')) });
                 if (!['start', 'stop', 'restart', 'restart-all', 'apply-ports'].includes(command)) return reply({ success: false, error: 'unknown command' });
@@ -92,7 +93,7 @@ async function run() {
         log(`[rv] ${sig} - stopping the game servers`);
         try { if (pairs) await pairs.stop(); } catch (e) { log(`[rv] stop error: ${e.message}`); }
         pairs = null;
-        try { await manager.stop(); } catch (e) { log(`[rv] stop error: ${e.message}`); }
+        try { await manager.stop({ includePairs: true }); } catch (e) { log(`[rv] stop error: ${e.message}`); }
         rmSync(CONTROL_SOCK, { force: true });
         process.exit(0);
     }

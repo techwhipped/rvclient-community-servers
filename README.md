@@ -75,6 +75,8 @@ More details are in [`RVServer-Setup/README.txt`](RVServer-Setup/README.txt).
 
 ## Linux
 
+Set `RV_WINE_SPLIT=on` when running the Linux installer or in the container service environment to give each game server its own Wine prefix. The default is `off`. Split prefixes use extra disk space, and servers use the shared prefix when an individual one is unavailable. Set the switch back to `off` and restart the container to return to shared Wine. With the switch off and the supervisor stopped, `rv wine-split clean` removes unused split prefixes.
+
 The server runs in a container (Docker or Podman). The game server runs under Wine; the rVclient server
 software inside it is the official one and updates itself exactly as on Windows. No Windows is needed.
 

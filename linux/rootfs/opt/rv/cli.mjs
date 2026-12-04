@@ -19,6 +19,7 @@ export const HELP = colorHelp(`Rumbleverse server - terminal admin
 
   rv menu                              interactive menu
   rv status                            modes, players, memory, supervisor
+  rv wine-split clean                  remove unused split prefixes while off and stopped
   rv watch [seconds]                   the status, refreshing itself (every 5 s) until a key is pressed
   rv node                              your server as the backend sees it (review status, versions)
   rv ip                                addresses: the one players join, IPv4 / IPv6, private network
@@ -161,6 +162,7 @@ async function printStatus() {
         const s = sup.state.state;
         supText = `${s === 'running' ? c.green(`${sym.up} running`) : c.yellow(`${sym.mid} ${s}`)}${sup.state.upSec ? c.gray(` for ${up(sup.state.upSec)}`) : ''}` +
             (sup.state.pendingRestart ? c.yellow('  (restart pending after a supervisor update)') : '');
+        console.log(`  Wine split ${onOff(sup.state.wineSplit === true)}`);
     } catch (e) { supText = c.red(`${sym.down} ${e.message}`); }
     const zw = ops.pairsInfo();
     const zwText = zw.kind === 'off' || !zw.kind ? c.gray('off') : c.green(zw.kind === 'spare' ? 'warm spare' : zw.kind === 'pairs' ? 'server pairs' : zw.kind);
@@ -301,6 +303,10 @@ export async function runCommand(args) {
     const needSetup = () => { if (!isConfigured()) throw new Error('The server is not set up yet (web UI wizard, or: rv setup).'); };
     switch (cmd0) {
         case 'status': return printStatus();
+        case 'wine-split':
+            if (a !== 'clean') throw new Error('usage: rv wine-split clean');
+            await ops.control('wine-split-clean');
+            return console.log(ok('Unused Wine split prefixes removed.'));
         case 'node': needSetup(); return printNode();
         case 'ip': case 'ips': case 'address': case 'addresses': return printAddresses();
         case 'protect': case 'protection': case 'ddos': needSetup(); return protectCommand(args.slice(1));
